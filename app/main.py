@@ -1,7 +1,7 @@
 
 from fastapi import FastAPI
 
-from app.api.bug_routes import router as bug_router
+from app.api.bug_routes import router as bug_router, v2_router as bug_v2_router
 
 
 app = FastAPI(
@@ -20,3 +20,4 @@ def health_check():
 
 
 app.include_router(bug_router)
+app.include_router(bug_v2_router)

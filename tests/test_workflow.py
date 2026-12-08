@@ -9,6 +9,7 @@ from app.config import Settings
 from app.errors import ProviderError
 from app.main import app
 from app.schemas.bug_report import BugAnalysisReport, VideoAnalysis
+from app.schemas.code_intelligence import BugAnalysisReportV2
 
 
 class StubLLM:
@@ -28,22 +29,39 @@ class StubLLM:
                 "limitations": ["Synthetic fixture, not a real bug recording."],
             }
             return output_schema.model_validate(self.video)
-        context = json.loads(prompt.split("\n", 1)[1])
-        source = context["repository"]["files"][0]
+        context = json.loads(
+            prompt.rsplit("\n", 1)[1]
+            if "bounded repository context below" in prompt
+            else prompt.split("\n", 1)[1]
+        )
+        if "search_results" in context:
+            source = context["search_results"][0]
+            source_path = source["file_path"]
+            source_start = source["location"]["start_line"]
+            source_end = source["location"]["end_line"]
+            source_content = source["snippet"]
+            framework = context["repository"]["framework"]
+        else:
+            source = context["repository"]["files"][0]
+            source_path = source["path"]
+            source_start = source["start_line"]
+            source_end = source["end_line"]
+            source_content = source["content"].rstrip("\n")
+            framework = context["repository"]["framework"]
         return output_schema.model_validate({
             "bug_summary": "Stubbed checkout report",
             "reproduction_steps": ["User reports checking out a cart."],
             "expected_behavior": "Ticket reports a current total.",
             "actual_behavior": "Cannot establish from the synthetic recording.",
-            "framework": context["repository"]["framework"],
+            "framework": framework,
             "relevant_files": [{
-                "file_path": source["path"], "reason": "Contains checkout",
-                "start_line": source["start_line"], "end_line": source["end_line"],
-                "relevant_code": source["content"].rstrip("\n"),
+                "file_path": source_path, "reason": "Contains checkout",
+                "start_line": source_start, "end_line": source_end,
+                "relevant_code": source_content,
             }],
             "root_cause_hypotheses": [{
                 "description": "Cart total may be stale; requires runtime verification.",
-                "evidence": [f'{source["path"]}:2 returns cart.total'],
+                "evidence": [f"{source_path}:2 returns cart.total"],
                 "confidence": 0.3,
             }],
             "suggested_solutions": ["Verify total updates before proposing a fix."],
@@ -107,6 +125,38 @@ def test_local_source_folder_without_git_workflow(client, tmp_path, mp4):
     assert response.json()["relevant_files"][0]["file_path"] == "Cart.tsx"
     assert any("not a Git repository" in item for item in response.json()["analysis_limitations"])
     assert len(stub.calls) == 2
+
+
+def test_v2_analysis_adds_bounded_repository_intelligence(client, repository, mp4):
+    client, stub = client
+    response = client.post(
+        "/api/v2/bugs/analyze",
+        data={
+            "title": "Checkout total stays stale",
+            "description": "The premium total does not update after submit.",
+            "repo_path": str(repository),
+        },
+        files={"video": ("recording.mp4", mp4.read_bytes(), "video/mp4")},
+    )
+    assert response.status_code == 200, response.text
+    report = BugAnalysisReportV2.model_validate(response.json())
+    intelligence = report.repository_intelligence
+    assert intelligence.scan.framework == "react"
+    assert intelligence.search_results[0].file_path == "Cart.tsx"
+    assert intelligence.context_characters <= 30_000
+    assert report.relevant_files[0].file_path == "Cart.tsx"
+    assert len(stub.calls) == 3
+
+
+def test_v1_response_shape_remains_unchanged(client, repository, mp4):
+    client, _ = client
+    response = client.post(
+        "/api/bugs/analyze",
+        data={"title": "Bug", "description": "Details", "repo_path": str(repository)},
+        files={"video": ("recording.mp4", mp4.read_bytes(), "video/mp4")},
+    )
+    assert response.status_code == 200, response.text
+    assert "repository_intelligence" not in response.json()
 
 
 @pytest.mark.parametrize("filename,data,status", [
