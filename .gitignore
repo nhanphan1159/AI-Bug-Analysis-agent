@@ -1,0 +1,13 @@
+
+.venv/
+__pycache__/
+*.py[cod]
+
+.env
+.DS_Store
+
+workspace/uploads/*
+!workspace/uploads/.gitkeep
+
+.pytest_cache/
+.coverage

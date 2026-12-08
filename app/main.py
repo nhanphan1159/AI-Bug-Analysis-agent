@@ -1,0 +1,22 @@
+
+from fastapi import FastAPI
+
+from app.api.bug_routes import router as bug_router
+
+
+app = FastAPI(
+    title="AI Bug Analysis Agent",
+    description="AI-powered software bug analysis",
+    version="0.1.0",
+)
+
+
+@app.get("/health")
+def health_check():
+    return {
+        "status": "healthy",
+        "service": "ai-bug-analysis-agent",
+    }
+
+
+app.include_router(bug_router)
