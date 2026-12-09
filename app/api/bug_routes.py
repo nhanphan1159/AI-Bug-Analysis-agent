@@ -10,7 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from app.agents.bug_agent import run_bug_analysis, run_bug_analysis_v2
 from app.config import settings
 from app.errors import InputError, MediaToolError, ProviderError
-from app.schemas.bug_report import BugAnalysisReport
+from app.schemas.bug_report import BugAnalysisInput, BugAnalysisReport
 from app.schemas.code_intelligence import BugAnalysisReportV2
 from app.services.llm_service import AnalysisLLM, LiteLLMService
 from app.services.repository_service import validate_source_folder
@@ -35,9 +35,16 @@ async def _analyze_upload(
     analyzer: Callable[..., BaseModel],
 ) -> BaseModel:
     try:
+        bug_input = BugAnalysisInput(
+            title=title,
+            description=description,
+            repo_path=repo_path,
+        )
         if not video.filename or Path(video.filename).suffix.lower() != ".mp4":
             raise InputError("Only MP4 files are supported")
-        repository_path = await run_in_threadpool(validate_source_folder, Path(repo_path))
+        repository_path = await run_in_threadpool(
+            validate_source_folder, Path(bug_input.repo_path)
+        )
         upload_dir = settings.workspace_dir / "uploads"
         upload_dir.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="analysis-", dir=upload_dir) as temporary:
@@ -52,7 +59,7 @@ async def _analyze_upload(
             if not size:
                 raise InputError("Empty video file")
             return await run_in_threadpool(
-                analyzer, title=title, description=description,
+                analyzer, title=bug_input.title, description=bug_input.description,
                 video_path=video_path, repo_path=repository_path, llm=llm,
             )
     except InputError as exc:

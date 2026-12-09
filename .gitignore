@@ -4,6 +4,12 @@ __pycache__/
 *.py[cod]
 
 .env
+.env.*
+!.env.example
+secrets/
+repositories/
+*.sqlite
+*.sqlite3
 .DS_Store
 
 workspace/uploads/*

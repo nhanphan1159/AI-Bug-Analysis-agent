@@ -7,6 +7,12 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class BugAnalysisInput(StrictModel):
+    title: str = Field(min_length=1, max_length=500, pattern=r"\S")
+    description: str = Field(min_length=1, max_length=20000, pattern=r"\S")
+    repo_path: str = Field(min_length=1, max_length=4096)
+
+
 class Frame(StrictModel):
     timestamp: float = Field(ge=0, allow_inf_nan=False)
     image_url: str

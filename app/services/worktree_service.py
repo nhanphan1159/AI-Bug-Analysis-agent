@@ -244,6 +244,19 @@ class WorktreeService:
                 "status": "created",
             }
 
+    def get_managed_worktree(
+        self, repo_path: Path | str, bug_id: str
+    ) -> dict[str, str] | None:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", bug_id):
+            raise WorktreeInputError("Bug ID must be a safe path segment")
+        repo_root = self.git.validate_repository(repo_path)
+        worktree_path = self._worktree_path(repo_root, bug_id)
+        if not worktree_path.exists():
+            return None
+        return self.inspect_managed_worktree(
+            repo_root, worktree_path, bug_id
+        )
+
     def _rollback_created_worktree(
         self,
         repo_root: Path,

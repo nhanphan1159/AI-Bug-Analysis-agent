@@ -28,12 +28,18 @@ from app.schemas.phase3 import (
     CodePatchProposal,
     TestExecution as Phase3TestExecution,
 )
+from app.schemas.github import CreatePullRequestRequest
 from app.api import fix_plan_routes, phase3_routes
 from app.main import app
 from app.services.fix_artifact_store import FixArtifactStore
 from app.services.fix_plan_workflow import FixPlanWorkflowService
 from app.services.phase3_workflow import Phase3WorkflowService
+from app.services.pull_request_workflow import (
+    PullRequestService,
+    PullRequestWorkflowError,
+)
 from app.services.worktree_service import WorktreeService
+from app.integrations.github import GitHubAPIError, GitHubPermissionError
 
 
 SOURCE = (
@@ -250,6 +256,228 @@ def _reviewed_plan(context, test_only=True):
         )
     )
     return revised
+
+
+class FakeGitHubClient:
+    def __init__(
+        self, base_sha, *, failure=None, ci_conclusion="success", existing=False
+    ):
+        self.base_sha = base_sha
+        self.failure = failure
+        self.ci_conclusion = ci_conclusion
+        self.existing = existing
+        self.tree_entries = []
+        self.blobs_created = 0
+        self.pull_requests_created = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return None
+
+    def get_repository(self, _repository):
+        return {"permissions": {"push": self.failure != "permission"}}
+
+    def get_branch(self, _repository, _branch):
+        return {"commit": {"sha": self.base_sha}}
+
+    def get_commit(self, _repository, _sha):
+        return {"commit": {"tree": {"sha": "d" * 40}}}
+
+    def _create_blob(self, _repository, content):
+        self.blobs_created += 1
+        return {"sha": hashlib.sha1(content).hexdigest()}
+
+    def _create_tree(self, _repository, base_tree, entries):
+        assert base_tree == "d" * 40
+        self.tree_entries = entries
+        return {"sha": "e" * 40}
+
+    def _create_commit(self, _repository, **kwargs):
+        assert kwargs["parent"] == self.base_sha
+        return {"sha": "f" * 40, "parents": [{"sha": self.base_sha}]}
+
+    def _create_branch_ref(self, _repository, branch, sha):
+        assert branch == "fix/insurance-premium"
+        assert sha == "f" * 40
+        return {}
+
+    def compare_commits(self, _repository, _base, _head):
+        return {
+            "files": [
+                {"filename": entry["path"], "sha": entry["sha"]}
+                for entry in self.tree_entries
+            ]
+        }
+
+    def create_pull_request(self, *_args, **_kwargs):
+        if self.failure == "timeout":
+            raise GitHubAPIError("GitHub API request timed out")
+        self.pull_requests_created += 1
+        return {
+            "id": 101,
+            "number": 12,
+            "html_url": "https://github.com/acme/source-repo/pull/12",
+        }
+
+    def get_ci_status(self, _repository, _commit):
+        return {
+            "check_runs": {
+                "check_runs": [{
+                    "name": "tests",
+                    "status": "completed",
+                    "conclusion": self.ci_conclusion,
+                }]
+            },
+            "commit_status": {"statuses": []},
+        }
+
+
+def _approved_publication_context(context, *, approve=True):
+    plan = _reviewed_plan(context, test_only=False)
+    change = CodeModificationAgent(
+        context["config"], ModificationLLM(), context["worktrees"]
+    ).modify("insurance-premium", plan.plan_id, context["worktree"])
+    test_report = Phase3TestingAgent(
+        context["config"], context["worktrees"]
+    ).run("insurance-premium", plan.plan_id, context["worktree"])
+    assert test_report.overall_status == "passed"
+    if approve:
+        ApprovalAgent(
+            context["config"], context["worktrees"]
+        ).record_decision(
+            ApprovalDecisionRequest(
+                bug_id="insurance-premium",
+                plan_id=plan.plan_id,
+                plan_version=plan.plan_version,
+                stage="final",
+                decision="approved",
+                reviewer="publication-reviewer",
+                diff_sha256=change.diff_sha256,
+            )
+        )
+    _git(
+        context["repository"],
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/acme/source-repo.git",
+    )
+    request = CreatePullRequestRequest(
+        bug_id="insurance-premium",
+        plan_id=plan.plan_id,
+        worktree_path=str(context["worktree"]),
+        repository="acme/source-repo",
+        base_branch="main",
+    )
+    return plan, change, test_report, request
+
+
+def test_pull_request_requires_valid_final_approval(phase3_context):
+    context = phase3_context
+    plan, _, _, request = _approved_publication_context(context, approve=False)
+    client = FakeGitHubClient(plan.source_commit)
+    service = PullRequestService(
+        context["config"], github_client_factory=lambda _config: client
+    )
+
+    with pytest.raises(PullRequestWorkflowError, match="final M5 approval"):
+        service.create_pull_request(request)
+    assert client.blobs_created == 0
+
+
+def test_pull_request_publishes_exact_approved_diff_and_is_idempotent(
+    phase3_context,
+):
+    context = phase3_context
+    plan, change, test_report, request = _approved_publication_context(context)
+    client = FakeGitHubClient(plan.source_commit)
+    service = PullRequestService(
+        context["config"], github_client_factory=lambda _config: client
+    )
+
+    report = service.create_pull_request(request)
+    repeated = service.create_pull_request(request)
+
+    assert report.pull_request_id == 101
+    assert report.number == 12
+    assert report.diff_sha256 == change.diff_sha256
+    assert report.test_run_id == test_report.test_run_id
+    assert client.tree_entries[0]["path"] == "src/App.jsx"
+    assert report == repeated
+    assert client.pull_requests_created == 1
+
+
+def test_pull_request_rejects_failed_tests(phase3_context):
+    context = phase3_context
+    plan, _, _, request = _approved_publication_context(context)
+    store = FixArtifactStore(context["config"].workspace_dir)
+    report_path = store.latest_report_path("tests", request.bug_id)
+    payload = store.read_json(report_path)
+    payload["overall_status"] = "failed"
+    store.write_json("tests", request.bug_id, report_path.name, payload)
+    client = FakeGitHubClient(plan.source_commit)
+    service = PullRequestService(
+        context["config"], github_client_factory=lambda _config: client
+    )
+
+    with pytest.raises(PullRequestWorkflowError, match="passing tests"):
+        service.create_pull_request(request)
+    assert client.blobs_created == 0
+
+
+def test_pull_request_rejects_diff_changed_after_approval(phase3_context):
+    context = phase3_context
+    plan, _, _, request = _approved_publication_context(context)
+    target = context["worktree"] / "src/App.jsx"
+    target.write_text(target.read_text() + "// unapproved\n", encoding="utf-8")
+    client = FakeGitHubClient(plan.source_commit)
+    service = PullRequestService(
+        context["config"], github_client_factory=lambda _config: client
+    )
+
+    with pytest.raises(PullRequestWorkflowError):
+        service.create_pull_request(request)
+    assert client.blobs_created == 0
+
+
+def test_pull_request_reports_ci_failure(phase3_context):
+    context = phase3_context
+    plan, _, _, request = _approved_publication_context(context)
+    client = FakeGitHubClient(plan.source_commit, ci_conclusion="failure")
+    service = PullRequestService(
+        context["config"], github_client_factory=lambda _config: client
+    )
+
+    report = service.create_pull_request(request)
+    ci = service.refresh_ci(request.bug_id, request.plan_id)
+
+    assert report.ci_status["check_runs"]["check_runs"][0]["conclusion"] == "failure"
+    assert ci.state == "failure"
+
+
+def test_pull_request_surfaces_provider_timeout_and_permission_failure(
+    phase3_context,
+):
+    context = phase3_context
+    plan, _, _, request = _approved_publication_context(context)
+    timeout_client = FakeGitHubClient(plan.source_commit, failure="timeout")
+    timeout_service = PullRequestService(
+        context["config"],
+        github_client_factory=lambda _config: timeout_client,
+    )
+    with pytest.raises(GitHubAPIError, match="timed out"):
+        timeout_service.create_pull_request(request)
+
+    permission_client = FakeGitHubClient(plan.source_commit, failure="permission")
+    permission_service = PullRequestService(
+        context["config"],
+        github_client_factory=lambda _config: permission_client,
+    )
+    with pytest.raises(GitHubPermissionError):
+        permission_service.create_pull_request(request)
+    assert permission_client.blobs_created == 0
 
 
 def test_modification_is_blocked_until_business_rule_and_approval(phase3_context):

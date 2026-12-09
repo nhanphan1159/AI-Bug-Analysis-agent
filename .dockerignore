@@ -1,0 +1,13 @@
+.git
+.venv
+__pycache__
+.pytest_cache
+.coverage
+.env
+.env.*
+secrets
+repositories
+workspace
+*.sqlite
+*.sqlite3
+tests

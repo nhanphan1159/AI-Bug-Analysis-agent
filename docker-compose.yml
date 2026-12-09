@@ -1,0 +1,141 @@
+x-app-environment: &app-environment
+  APP_ENV: ${APP_ENV:-development}
+  WORKFLOW_CHECKPOINTER: postgres
+  WORKFLOW_DATABASE_URL: ${WORKFLOW_DATABASE_URL:-}
+  WORKFLOW_REVIEWER_ID: ${WORKFLOW_REVIEWER_ID:?Set WORKFLOW_REVIEWER_ID in .env}
+  WORKFLOW_APPROVAL_TOKEN: ${WORKFLOW_APPROVAL_TOKEN:-}
+  WORKFLOW_SQLITE_PATH: /data/workspace/workflows.sqlite
+  WORKSPACE_DIR: /data/workspace
+  WORKTREE_ROOT: /data/worktrees
+  AI_MODEL: ${AI_MODEL:-gemini/gemini-3.5-flash-lite}
+  AI_API_KEY: ${AI_API_KEY:-}
+  AI_API_KEY_FILE: ${AI_API_KEY_FILE:-}
+  BACKLOG_BASE_URL: ${BACKLOG_BASE_URL:-}
+  BACKLOG_API_KEY: ${BACKLOG_API_KEY:-}
+  BACKLOG_API_KEY_FILE: ${BACKLOG_API_KEY_FILE:-}
+  GITHUB_API_URL: ${GITHUB_API_URL:-https://api.github.com}
+  GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+  GITHUB_TOKEN_FILE: ${GITHUB_TOKEN_FILE:-}
+  GITHUB_ALLOWED_REPOSITORIES: ${GITHUB_ALLOWED_REPOSITORIES:-}
+  GITHUB_COMMIT_NAME: ${GITHUB_COMMIT_NAME:-AI Bug Analysis Agent}
+  GITHUB_COMMIT_EMAIL: ${GITHUB_COMMIT_EMAIL:-ai-bug-analysis-agent@users.noreply.github.com}
+  WORKFLOW_DATABASE_URL_FILE: ${WORKFLOW_DATABASE_URL_FILE:-}
+  WORKFLOW_APPROVAL_TOKEN_FILE: ${WORKFLOW_APPROVAL_TOKEN_FILE:-}
+  SENTRY_DSN_FILE: ${SENTRY_DSN_FILE:-}
+  SENTRY_DSN: ${SENTRY_DSN:-}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-ai_bug_agent}
+      POSTGRES_USER: ${POSTGRES_USER:-ai_bug_agent}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\"",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  api:
+    build: .
+    environment:
+      <<: *app-environment
+    command:
+      [
+        "uvicorn",
+        "app.main:app",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "8000",
+        "--timeout-graceful-shutdown",
+        "30",
+      ]
+    ports:
+      - "127.0.0.1:${API_PORT:-8000}:8000"
+    volumes:
+      - workflow-data:/data
+      - ${SECRETS_DIR:-./secrets}:/run/secrets:ro
+      - ${REPOSITORIES_DIR:-./repositories}:/data/repositories
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=3)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  worker:
+    build: .
+    environment:
+      <<: *app-environment
+    command: ["python", "-m", "app.worker"]
+    volumes:
+      - workflow-data:/data
+      - ${SECRETS_DIR:-./secrets}:/run/secrets:ro
+      - ${REPOSITORIES_DIR:-./repositories}:/data/repositories
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.worker", "--check"]
+      interval: 20s
+      timeout: 10s
+      retries: 5
+    restart: unless-stopped
+    stop_grace_period: 2m
+
+  mcp:
+    build: .
+    environment:
+      <<: *app-environment
+      MCP_TRANSPORT: streamable-http
+      MCP_HOST: 0.0.0.0
+      MCP_PORT: 8001
+      MCP_AUTH_TOKEN: ${MCP_AUTH_TOKEN:-}
+      MCP_AUTH_TOKEN_FILE: ${MCP_AUTH_TOKEN_FILE:-}
+      MCP_REVIEWER_ID: ${MCP_REVIEWER_ID:-}
+      MCP_ALLOWED_REPO_ROOTS: ${MCP_ALLOWED_REPO_ROOTS:-/data}
+    command: ["python", "-m", "app.mcp_server"]
+    ports:
+      - "127.0.0.1:${MCP_PORT:-8001}:8001"
+    volumes:
+      - workflow-data:/data
+      - ${SECRETS_DIR:-./secrets}:/run/secrets:ro
+      - ${REPOSITORIES_DIR:-./repositories}:/data/repositories
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import socket; socket.create_connection(('127.0.0.1', 8001), timeout=3).close()",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+    stop_grace_period: 30s
+
+volumes:
+  postgres-data:
+  workflow-data:
