@@ -22,6 +22,8 @@ class Settings(BaseSettings):
     max_video_seconds: int = Field(default=600, ge=1, le=3600)
     llm_timeout: int = Field(default=120, ge=1, le=600)
     max_context_chars: int = Field(default=30000, ge=5000, le=100000)
+    test_timeout_seconds: int = Field(default=180, ge=1, le=1800)
+    max_test_output_chars: int = Field(default=12000, ge=1024, le=100000)
 
     app_env: str = "development"
 

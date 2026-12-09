@@ -122,6 +122,28 @@ class GitService:
             path, ("status", "--porcelain", "--untracked-files=all")
         ).stdout
 
+    def get_diff(self, repo_path: Path | str) -> str:
+        path = self.validate_repository(repo_path)
+        return self._run(
+            path, ("diff", "--no-ext-diff", "--no-textconv", "--binary")
+        ).stdout
+
+    def is_tracked_file(self, repo_path: Path | str, file_path: str) -> bool:
+        path = self.validate_repository(repo_path)
+        result = self._run(
+            path,
+            ("ls-files", "--error-unmatch", "--", f":(literal){file_path}"),
+            (0, 1),
+        )
+        return result.returncode == 0
+
+    def get_changed_paths(self, repo_path: Path | str) -> set[str]:
+        path = self.validate_repository(repo_path)
+        output = self._run(
+            path, ("diff", "--no-ext-diff", "--name-only")
+        ).stdout
+        return set(output.splitlines())
+
     def list_worktrees(self, repo_path: Path | str) -> list[GitWorktree]:
         path = self.validate_repository(repo_path)
         output = self._run(path, ("worktree", "list", "--porcelain")).stdout
