@@ -118,6 +118,7 @@ class FixPlanRequest(StrictModel):
 class FixPlan(FixPlanContent):
     plan_id: str = Field(min_length=1, max_length=100)
     plan_version: int = Field(ge=1)
+    workflow_id: str | None = Field(default=None, min_length=36, max_length=36)
     bug_id: str
     status: Literal[
         "needs_input",

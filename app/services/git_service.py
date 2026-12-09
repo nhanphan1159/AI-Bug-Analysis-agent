@@ -116,6 +116,17 @@ class GitService:
         path = self.validate_repository(repo_path)
         return self._run(path, ("rev-parse", "--verify", "HEAD")).stdout.strip()
 
+    def get_remote_url(
+        self, repo_path: Path | str, remote: str = "origin"
+    ) -> str:
+        path = self.validate_repository(repo_path)
+        if not remote or "\x00" in remote:
+            raise GitCommandError("Git remote name is invalid")
+        value = self._run(path, ("remote", "get-url", remote)).stdout.strip()
+        if not value:
+            raise GitCommandError("Git remote URL is empty")
+        return value
+
     def get_worktree_status(self, repo_path: Path | str) -> str:
         path = self.validate_repository(repo_path)
         return self._run(
@@ -136,6 +147,44 @@ class GitService:
             (0, 1),
         )
         return result.returncode == 0
+
+    def get_tracked_file_mode(
+        self, repo_path: Path | str, ref: str, file_path: str
+    ) -> str:
+        if (
+            not file_path
+            or Path(file_path).is_absolute()
+            or ".." in Path(file_path).parts
+            or "\x00" in file_path
+        ):
+            raise GitCommandError("Tracked file path is invalid")
+        path = self.validate_repository(repo_path)
+        commit = self.resolve_commit(path, ref)
+        output = self._run(
+            path,
+            (
+                "ls-tree",
+                "-z",
+                "--end-of-options",
+                commit,
+                "--",
+                f":(literal){file_path}",
+            ),
+        ).stdout
+        records = [record for record in output.split("\0") if record]
+        if len(records) != 1:
+            raise GitCommandError("Tracked file metadata is unavailable")
+        metadata, separator, returned_path = records[0].partition("\t")
+        fields = metadata.split()
+        if (
+            not separator
+            or returned_path != file_path
+            or len(fields) != 3
+            or fields[1] != "blob"
+            or fields[0] not in {"100644", "100755"}
+        ):
+            raise GitCommandError("Tracked file mode is unsupported")
+        return fields[0]
 
     def get_changed_paths(self, repo_path: Path | str) -> set[str]:
         path = self.validate_repository(repo_path)

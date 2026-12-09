@@ -72,6 +72,19 @@ def run_bug_analysis_v2(
     report = run_bug_analysis(
         title, description, video_path, repo_path, llm=llm, config=config,
     )
+    return enrich_bug_analysis_report(
+        report, title, description, repo_path, llm=llm, config=config
+    )
+
+
+def enrich_bug_analysis_report(
+    report: BugAnalysisReport,
+    title: str,
+    description: str,
+    repo_path: Path,
+    llm: AnalysisLLM | None = None,
+    config: Settings = settings,
+) -> BugAnalysisReportV2:
     service = llm if llm is not None else LiteLLMService(config)
     query = "\n".join([
         title,

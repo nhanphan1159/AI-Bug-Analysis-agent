@@ -49,6 +49,7 @@ class FixPlanningAgent:
         bug_id: str,
         worktree_path: Path | str,
         report: RootCauseReportInput,
+        workflow_id: str | None = None,
     ) -> tuple[FixPlan, Path]:
         metadata = self.worktrees.inspect_managed_worktree_by_path(
             worktree_path, bug_id
@@ -104,6 +105,19 @@ class FixPlanningAgent:
             sort_keys=True,
             separators=(",", ":"),
         )
+        report_hash = hashlib.sha256(report_json.encode("utf-8")).hexdigest()
+        if workflow_id is not None:
+            for existing_path in self.artifacts.files("fix-plans", bug_id):
+                existing = FixPlan.model_validate(
+                    self.artifacts.read_json(existing_path)
+                )
+                if existing.workflow_id != workflow_id:
+                    continue
+                if existing.root_cause_report_sha256 != report_hash:
+                    raise FixPlanInputError(
+                        "Workflow ID already has a fix plan for a different report"
+                    )
+                return existing, existing_path
         draft = self.llm.generate(
             build_fix_plan_prompt(
                 bug_id=bug_id,
@@ -141,6 +155,7 @@ class FixPlanningAgent:
             **draft.model_dump(mode="json"),
             "plan_id": str(uuid4()),
             "plan_version": 1,
+            "workflow_id": workflow_id,
             "bug_id": bug_id,
             "status": status,
             "business_rule_validation": business_rule.model_dump(mode="json"),
@@ -149,9 +164,7 @@ class FixPlanningAgent:
             "worktree_path": metadata["worktree_path"],
             "branch_name": metadata["branch_name"],
             "source_commit": metadata["base_commit"],
-            "root_cause_report_sha256": hashlib.sha256(
-                report_json.encode("utf-8")
-            ).hexdigest(),
+            "root_cause_report_sha256": report_hash,
             "generated_at": datetime.now(timezone.utc),
             "analysis_limitations": list(dict.fromkeys([
                 *draft.analysis_limitations,
