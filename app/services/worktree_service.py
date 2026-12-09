@@ -34,6 +34,10 @@ class WorktreeConflictError(WorktreeError):
     """The requested operation conflicts with existing repository state."""
 
 
+class WorktreeNotFoundError(WorktreeError):
+    """The requested managed worktree does not exist."""
+
+
 class WorktreeOperationError(WorktreeError):
     """A worktree operation could not be completed safely."""
 
@@ -258,6 +262,90 @@ class WorktreeService:
                 logger.warning("Rolled back incomplete managed worktree creation")
         except GitError:
             logger.error("Could not roll back incomplete worktree creation")
+
+    def inspect_managed_worktree(
+        self,
+        repo_path: Path | str,
+        worktree_path: Path | str,
+        bug_id: str,
+    ) -> dict[str, str]:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", bug_id):
+            raise WorktreeInputError("Bug ID must be a safe path segment")
+
+        with self._operation_lock(repo_path) as repo_root:
+            try:
+                supplied_path = Path(
+                    os.path.abspath(Path(worktree_path).expanduser())
+                )
+                supplied_path.relative_to(self.worktree_root)
+                requested_path = supplied_path.resolve(strict=True)
+                requested_path.relative_to(self.worktree_root)
+            except (OSError, RuntimeError, TypeError, ValueError) as exc:
+                raise WorktreeInputError(
+                    "Worktree path must exist inside the configured worktree root"
+                ) from exc
+
+            if requested_path != self._worktree_path(repo_root, bug_id):
+                raise WorktreeInputError(
+                    "Worktree path does not match the requested bug ID"
+                )
+            manifest = self._read_manifest(requested_path)
+            if (
+                manifest.get("repository") != str(repo_root)
+                or manifest.get("worktree_path") != str(requested_path)
+                or manifest.get("bug_id") != bug_id
+            ):
+                raise WorktreeConflictError(
+                    "Worktree is not managed for this bug and repository"
+                )
+
+            worktree = self._matching_worktree(repo_root, requested_path)
+            if (
+                worktree is None
+                or worktree.branch != manifest.get("branch_name")
+                or worktree.head != manifest.get("base_commit")
+            ):
+                raise WorktreeConflictError(
+                    "Managed worktree registration does not match Git state"
+                )
+            return manifest
+
+    def inspect_managed_worktree_by_path(
+        self,
+        worktree_path: Path | str,
+        bug_id: str,
+    ) -> dict[str, str]:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", bug_id):
+            raise WorktreeInputError("Bug ID must be a safe path segment")
+
+        try:
+            supplied_path = Path(
+                os.path.abspath(Path(worktree_path).expanduser())
+            )
+            supplied_path.relative_to(self.worktree_root)
+            requested_path = supplied_path.resolve(strict=True)
+            requested_path.relative_to(self.worktree_root)
+        except FileNotFoundError as exc:
+            raise WorktreeNotFoundError("Managed worktree does not exist") from exc
+        except (OSError, RuntimeError, TypeError, ValueError) as exc:
+            raise WorktreeInputError(
+                "Worktree path must exist inside the configured worktree root"
+            ) from exc
+
+        if not requested_path.is_dir():
+            raise WorktreeNotFoundError("Managed worktree does not exist")
+        manifest_path = self._manifest_path(requested_path)
+        if not manifest_path.exists():
+            raise WorktreeNotFoundError("No managed worktree found at the supplied path")
+        manifest = self._read_manifest(requested_path)
+        repo_path = manifest.get("repository")
+        if not isinstance(repo_path, str) or not repo_path:
+            raise WorktreeOperationError("Worktree ownership record is incomplete")
+        return self.inspect_managed_worktree(
+            repo_path,
+            requested_path,
+            bug_id,
+        )
 
     def cleanup_worktree(
         self,

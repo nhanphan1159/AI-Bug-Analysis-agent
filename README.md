@@ -1,8 +1,9 @@
 # AI Bug Analysis Agent - Phases 1, 2 and 3
 
-Local, read-only analysis of a bug ticket, an MP4 recording and a React/Vue source
-folder (a Git repository root or a plain local directory). No code modification, dependency installation in the target repository,
-builds, tests, hooks or repository scripts are run by the agent.
+Phase 1/2 provide local, read-only analysis of a bug ticket, an MP4 recording and
+a React/Vue source folder. Phase 3 can propose and apply approved changes only
+inside a clean, manager-owned Git worktree. It never installs target dependencies,
+commits, pushes, merges or creates pull requests.
 
 ## Setup
 
@@ -119,10 +120,10 @@ signals, not runtime proof. Project-specific aliases and indirect data flow may
 not resolve. The default retriever is local lexical/structural ranking; there is
 no vector database or embedding API enabled by default.
 
-## Phase 3: isolated Git worktrees
+## Phase 3: isolated and human-gated fixes
 
-The worktree manager prepares a clean, dedicated branch and worktree for a fix
-planning agent. It accepts a bug ID and repository path independently of the
+The worktree manager prepares a clean, dedicated branch and worktree for the
+fix workflow. It accepts a bug ID and repository path independently of the
 Phase 1/2 report schema; callers can pass the report's repository path without
 coupling Git operations to React, Vue, or analysis details.
 
@@ -158,12 +159,104 @@ Git necessarily updates its shared administrative metadata (`.git` or the
 common Git directory) when registering a worktree and branch; it does not
 change the original worktree's checked-out files or branch.
 
+## M2: evidence-based fix plans
+
+Phase 1 returns a `BugAnalysisReport`; Phase 2 returns that report extended with
+`repository_intelligence`. Neither analysis endpoint persists its response, so
+pass the complete JSON response as `root_cause_report`:
+
+```sh
+REPORT=/tmp/insurance-premium-phase1-report.json
+jq -n \
+  --arg bug_id "insurance-premium" \
+  --arg worktree_path "/path/to/managed-worktrees/bug-demo-<id>/insurance-premium" \
+  --slurpfile report "$REPORT" \
+  '{bug_id: $bug_id, worktree_path: $worktree_path, root_cause_report: $report[0]}' |
+curl --fail-with-body http://127.0.0.1:8000/api/fixes/plans \
+  -H 'Content-Type: application/json' \
+  --data-binary @-
+```
+
+Save the unmodified JSON response from `/api/bugs/analyze` or
+`/api/v2/bugs/analyze` at `$REPORT` before running the command. No fields are
+reconstructed or defaulted. `worktree_path` is the path returned by M1; the
+planner resolves the original repository and bug association from M1's manager
+record. Missing report fields return FastAPI's structured HTTP 422 validation
+details.
+
+The planner verifies that the worktree is application-managed, clean, and still
+at its M1 base commit. It scans the worktree read-only, checks report citations
+against current code, then validates generated evidence against exact source
+lines. It accepts Phase 1/2 reports and an explicit adapter for the supplied
+root-cause snapshot format. Missing business rules are marked `needs_input`;
+M2 never invents them.
+
+The response contains top-level `bug_id` and `status: "success"`, the structured
+`fix_plan`, and its `artifact_path`. Plans are atomically versioned outside the
+target worktree at `workspace/fix-plans/<bug_id>/plan-vNNN.json`. The plan
+status is separate from generation success. `needs_input` and `needs_review`
+are not eligible for execution.
+
+### M3: code modification
+
+Submit an explicit human clarification to create a new plan version, review and
+approve that exact version, then request a code modification:
+
+```text
+POST /api/fixes/plans/{bug_id}/{plan_id}/business-rule
+POST /api/fixes/approvals                 # stage=plan, decision=approved
+POST /api/fixes/code-modifications
+GET  /api/fixes/{bug_id}/code-modifications/latest
+```
+
+The modification agent requires a verified business rule and plan approval. The
+LLM proposes exact source-text replacements, not shell commands. Deterministic
+checks reject stale plans, non-managed or dirty worktrees, unsafe/symlink paths,
+out-of-scope files, duplicate/overlapping edits and non-matching source text.
+Patch and change-report artifacts are stored outside the target worktree. The
+change report includes the exact diff, hashes, changed files and source commit.
+
+### M4: testing and regression
+
+```text
+POST /api/fixes/tests/run
+GET  /api/fixes/{bug_id}/tests/latest
+```
+
+Tests run only in the managed worktree using configured Python `pytest` or
+explicit package scripts (`build`, `test`, `test:integration`,
+`test:regression`, and optional `lint`). Commands use argument arrays, a
+timeout, bounded output and no automatic dependency installation. Missing or
+unavailable required tests are `not_run`/`blocked`, never `passed`. Final
+approval is denied unless every required check passed and the worktree diff is
+unchanged.
+
+### M5: human approval and workflow status
+
+```text
+POST /api/fixes/approvals                 # stage=final
+GET  /api/fixes/{bug_id}/approvals/latest
+GET  /api/fixes/approvals/{bug_id}/{plan_id}/history
+GET  /api/fixes/{bug_id}/workflow
+```
+
+Final approval references the exact plan version, code diff hash and test-run
+ID. Approval history is preserved as atomic JSON artifacts; a changed plan,
+diff or test run makes prior approval invalid. Approval never commits, merges,
+pushes or creates a PR.
+
+See [Phase 3 implementation](docs/PHASE_3_IMPLEMENTATION.md) and
+[Phase 3 testing](docs/PHASE_3_TESTING.md) for request examples, transitions,
+recovery and local verification.
+
 ## Architecture
 
 | Layer | Location | Responsibility |
 |---|---|---|
 | API | `app/api/bug_routes.py` | Versioned multipart endpoints, upload limits, cleanup, HTTP errors |
 | Fix API | `app/api/fix_routes.py` | Create and safely clean up managed Git worktrees |
+| Fix planning API | `app/api/fix_plan_routes.py` | Generate evidence-validated plans from Root Cause Reports |
+| Phase 3 API | `app/api/phase3_routes.py` | Apply changes, run checks, record approvals and report workflow status |
 | Orchestration | `app/agents/bug_agent.py` | Video -> targeted search -> report -> optional v2 enrichment and evidence validation |
 | Prompts | `app/agents/prompts.py` | Trusted instructions separate from JSON-encoded untrusted data |
 | LLM | `app/services/llm_service.py` | Typed `AnalysisLLM` protocol; LiteLLM adapter for Gemini/OpenAI |
@@ -174,6 +267,10 @@ change the original worktree's checked-out files or branch.
 | Phase 2 scanner/parser | `app/services/repository_scanner.py`, `app/services/tree_sitter_parser.py` | Bounded inventory and local structural extraction |
 | Phase 2 retrieval/context | `app/services/code_intelligence.py`, `app/services/context_builder.py` | Relevance ranking and strict character-budgeted LLM context |
 | Git worktrees | `app/services/git_service.py`, `app/services/worktree_service.py` | Validated Git operations, isolated worktrees, ownership and safe cleanup |
+| Fix planning | `app/agents/fix_planning_agent.py`, `app/schemas/fix_plan.py` | Read-only source verification, business-rule gates and versioned plans |
+| Code changes | `app/agents/code_modification_agent.py` | Apply validated exact-text edits only in approved managed worktrees |
+| Testing | `app/agents/testing_agent.py` | Detect configured checks, run bounded commands and report truthful outcomes |
+| Approval | `app/agents/approval_agent.py` | Preserve reviewer decisions tied to plan/diff/test hashes |
 
 1. Validate the local source folder before calling the provider.
 2. Sample evenly across the recording, including the first and last decodable
@@ -190,7 +287,8 @@ change the original worktree's checked-out files or branch.
    Validate its JSON, framework, unchanged visual observations and exact file/line
    citations before returning the report. Always preserve local search limitations.
 
-There is no database, frontend, autonomous tool-calling loop or background queue.
+There is no database, frontend, autonomous tool-calling loop or background queue;
+Phase 3 uses versioned atomic JSON artifacts under the configured workspace.
 Blocking media, Git and provider work runs outside the async API event loop.
 Uploads use unique request directories and are deleted on success or failure.
 
@@ -260,10 +358,12 @@ No live provider result is included or claimed.
   narrative evidence and causal reasoning still require human review. Confidence
   is not proof. Reports should distinguish observed facts from hypotheses.
 - The target repository should remain stable during analysis; this MVP does not
-  create an immutable snapshot. Local files and report responses are not persisted
-  beyond the request unless you save the JSON yourself.
+ create an immutable snapshot. Root Cause Reports remain caller-provided, while
+ generated Fix Plans are persisted under `workspace/fix-plans/`.
 - Worktree operations leave original checked-out files and branch unchanged, but
   Git updates its shared administrative metadata to register the new worktree
   and branch.
 
-Automated fixes and running target-repository tests are intentionally out of scope.
+Phase 3 changes are human-gated and confined to manager-owned worktrees. Target
+tests run only after an explicit API request; no target dependencies are
+installed automatically.
