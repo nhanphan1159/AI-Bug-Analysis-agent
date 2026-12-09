@@ -1,17 +1,25 @@
 import hashlib
 import json
 import logging
-import os
-import tempfile
+import re
 from datetime import datetime, timezone
 from pathlib import Path
+from uuid import uuid4
 
 from app.agents.fix_plan_prompts import build_fix_plan_prompt
 from app.config import Settings, settings
 from app.errors import InputError, ProviderError
-from app.schemas.fix_plan import FixPlan, FixPlanContent, RootCauseReport
+from app.schemas.bug_report import BugAnalysisReport, CodeReference
+from app.schemas.fix_plan import (
+    BusinessRuleValidation,
+    FixPlan,
+    FixPlanContent,
+    RootCauseReportInput,
+    RootCauseReportSnapshot,
+)
 from app.services.code_intelligence import analyze_codebase
 from app.services.context_builder import build_context
+from app.services.fix_artifact_store import FixArtifactStore
 from app.services.llm_service import AnalysisLLM, LiteLLMService
 from app.services.repository_scanner import SourceDocument
 from app.services.worktree_service import WorktreeService
@@ -34,16 +42,28 @@ class FixPlanningAgent:
         self.config = config
         self.llm = llm or LiteLLMService(config)
         self.worktrees = worktrees or WorktreeService(config.worktree_root)
+        self.artifacts = FixArtifactStore(config.workspace_dir)
 
     def create_fix_plan(
         self,
         bug_id: str,
         worktree_path: Path | str,
-        report: RootCauseReport,
+        report: RootCauseReportInput,
     ) -> tuple[FixPlan, Path]:
         metadata = self.worktrees.inspect_managed_worktree_by_path(
             worktree_path, bug_id
         )
+        if isinstance(report, RootCauseReportSnapshot):
+            if (
+                report.bug_id != bug_id
+                or Path(report.repository).resolve() != Path(metadata["repository"])
+                or Path(report.worktree_path).resolve()
+                != Path(metadata["worktree_path"])
+                or report.source_commit != metadata["base_commit"]
+            ):
+                raise FixPlanInputError(
+                    "Root Cause Report metadata does not match the managed worktree"
+                )
         worktree = Path(metadata["worktree_path"])
         if self.worktrees.git.get_worktree_status(worktree):
             raise FixPlanInputError(
@@ -54,25 +74,30 @@ class FixPlanningAgent:
                 "Fix planning requires the worktree to remain at its M1 base commit"
             )
 
+        normalized_report = self._normalize_report(report)
         query = "\n".join([
-            report.bug_summary,
-            report.expected_behavior,
-            report.actual_behavior,
-            *(item.description for item in report.root_cause_hypotheses),
-            *report.suggested_solutions,
-            *report.recommended_test_cases,
+            normalized_report.bug_summary,
+            normalized_report.expected_behavior,
+            normalized_report.actual_behavior,
+            *(item.description for item in normalized_report.root_cause_hypotheses),
+            *normalized_report.suggested_solutions,
+            *normalized_report.recommended_test_cases,
         ])
         analysis = analyze_codebase(
             worktree,
             query,
-            [item.file_path for item in report.relevant_files],
+            [item.file_path for item in normalized_report.relevant_files],
             max_scan_files=self.config.max_scan_files,
             max_file_bytes=self.config.max_file_bytes,
             max_snippet_chars=self.config.max_file_chars,
             max_results=self.config.max_source_files,
         )
-        self._validate_report_citations(report, analysis.source_documents)
-        context = build_context(report, analysis, self.config.max_context_chars)
+        self._validate_report_citations(
+            normalized_report, analysis.source_documents
+        )
+        context = build_context(
+            normalized_report, analysis, self.config.max_context_chars
+        )
         report_json = json.dumps(
             report.model_dump(mode="json"),
             ensure_ascii=False,
@@ -98,20 +123,27 @@ class FixPlanningAgent:
             {item.file_path for item in analysis.search_results},
         )
 
+        root_cause_supported = (
+            draft.root_cause_verification.status == "supported"
+            and draft.root_cause_verification.confidence_level == "high"
+            and draft.evidence
+            and draft.files_to_modify
+        )
+        business_rule = self._business_rule_from_report(report, draft)
         status = (
-            "awaiting_human_review"
-            if (
-                draft.root_cause_verification.status == "supported"
-                and draft.root_cause_verification.confidence_level == "high"
-                and draft.evidence
-                and draft.files_to_modify
-            )
-            else "needs_review"
+            "needs_review"
+            if not root_cause_supported
+            else "needs_input"
+            if business_rule.status != "verified"
+            else "awaiting_human_review"
         )
         plan = FixPlan.model_validate({
             **draft.model_dump(mode="json"),
+            "plan_id": str(uuid4()),
+            "plan_version": 1,
             "bug_id": bug_id,
             "status": status,
+            "business_rule_validation": business_rule.model_dump(mode="json"),
             "requires_human_approval": True,
             "repository": metadata["repository"],
             "worktree_path": metadata["worktree_path"],
@@ -127,13 +159,13 @@ class FixPlanningAgent:
                 *analysis.limitations,
             ])),
         })
-        artifact_path = self._save_artifact(plan, worktree)
+        plan, artifact_path = self._save_artifact(plan, worktree)
         logger.info("Saved fix plan artifact for bug %s", bug_id)
         return plan, artifact_path
 
     @staticmethod
     def _validate_report_citations(
-        report: RootCauseReport,
+        report: BugAnalysisReport,
         source_documents: dict[str, SourceDocument],
     ) -> None:
         for reference in report.relevant_files:
@@ -228,44 +260,107 @@ class FixPlanningAgent:
                     "Fix plan evidence does not match the target worktree"
                 )
 
-    def _save_artifact(self, plan: FixPlan, worktree: Path) -> Path:
-        directory = self.config.workspace_dir / "fix-plans"
-        if directory.is_symlink():
-            raise OSError("Fix plan artifact directory must not be a symlink")
-        artifact_dir = directory.resolve()
+    def _save_artifact(
+        self, plan: FixPlan, worktree: Path
+    ) -> tuple[FixPlan, Path]:
+        artifact_dir = (self.config.workspace_dir / "fix-plans").resolve()
         if artifact_dir == worktree or artifact_dir.is_relative_to(worktree):
             raise OSError("Fix plan artifacts must be saved outside the target worktree")
-        artifact_dir.mkdir(parents=True, exist_ok=True)
-        destination = artifact_dir / f"{plan.bug_id}.json"
-        if destination.is_symlink():
-            raise OSError("Fix plan artifact path must not be a symlink")
+        with self.artifacts.lock("fix-plans", plan.bug_id):
+            version = max(
+                (
+                    int(self.artifacts.read_json(path).get("plan_version", 0))
+                    for path in self.artifacts.files("fix-plans", plan.bug_id)
+                ),
+                default=0,
+            ) + 1
+            plan = plan.model_copy(update={"plan_version": version})
+            path = self.artifacts.write_json(
+                "fix-plans",
+                plan.bug_id,
+                f"plan-v{version:03}.json",
+                plan.model_dump(mode="json"),
+            )
+        return plan, path
 
-        temporary_path: str | None = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=artifact_dir,
-                prefix=f".{plan.bug_id}-",
-                suffix=".tmp",
-                delete=False,
-            ) as temporary:
-                temporary_path = temporary.name
-                json.dump(
-                    plan.model_dump(mode="json"),
-                    temporary,
-                    ensure_ascii=False,
-                    indent=2,
+    @staticmethod
+    def _business_rule_from_report(
+        report: RootCauseReportInput,
+        draft: FixPlanContent,
+    ) -> BusinessRuleValidation:
+        supplied_questions = getattr(report, "unresolved_questions", [])
+        uncertainties = [
+            *supplied_questions,
+            *draft.uncertainties,
+            *draft.root_cause_verification.uncertainties,
+        ]
+        question = next(
+            (
+                item for item in uncertainties
+                if re.search(
+                    r"\b(formula|business rule|calculation|premium|pricing|rate)\b",
+                    item,
+                    re.IGNORECASE,
                 )
-                temporary.write("\n")
-                temporary.flush()
-                os.fsync(temporary.fileno())
-            os.replace(temporary_path, destination)
-        except OSError:
-            if temporary_path and os.path.exists(temporary_path):
-                try:
-                    os.unlink(temporary_path)
-                except OSError:
-                    logger.warning("Could not remove temporary fix plan artifact")
-            raise
-        return destination
+            ),
+            None,
+        )
+        if question is None:
+            question = (
+                "Confirm the required business rule, or confirm that no mandatory "
+                "business rule applies."
+            )
+        return BusinessRuleValidation(
+            status="needs_input",
+            required=True,
+            source="report",
+            clarification_question=question,
+        )
+
+    @staticmethod
+    def _normalize_report(
+        report: RootCauseReportInput,
+    ) -> BugAnalysisReport:
+        if not isinstance(report, RootCauseReportSnapshot):
+            return report
+        references = [
+            CodeReference(
+                file_path=item.file_path,
+                reason=item.statement,
+                start_line=item.start_line,
+                end_line=item.end_line,
+                relevant_code=item.code,
+            )
+            for item in report.evidence
+        ]
+        confidence = {
+            "high": 0.9,
+            "medium": 0.65,
+            "low": 0.3,
+        }[report.root_cause_verification.confidence_level]
+        evidence = [
+            f"{item.file_path}:{item.start_line}-{item.end_line}"
+            for item in report.evidence
+        ]
+        return BugAnalysisReport.model_validate({
+            "bug_summary": report.root_cause_verification.explanation,
+            "reproduction_steps": [],
+            "expected_behavior": "See the supplied acceptance criteria.",
+            "actual_behavior": report.root_cause_verification.explanation,
+            "framework": "unknown",
+            "relevant_files": [item.model_dump(mode="json") for item in references],
+            "root_cause_hypotheses": [{
+                "description": report.root_cause_verification.explanation,
+                "evidence": evidence or ["No source evidence was supplied."],
+                "confidence": confidence,
+            }],
+            "suggested_solutions": report.implementation_strategy,
+            "recommended_test_cases": [
+                f"{item.scenario}: {item.expected_result}"
+                for item in report.test_requirements
+            ],
+            "unresolved_questions": report.uncertainties,
+            "overall_confidence": confidence,
+            "video_observations": [],
+            "analysis_limitations": report.analysis_limitations,
+        })

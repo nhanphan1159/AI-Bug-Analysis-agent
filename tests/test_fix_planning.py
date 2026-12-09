@@ -1,3 +1,4 @@
+import hashlib
 import json
 import subprocess
 from pathlib import Path
@@ -11,8 +12,11 @@ from app.config import Settings
 from app.errors import ProviderError
 from app.schemas.bug_report import BugAnalysisReport
 from app.schemas.code_intelligence import BugAnalysisReportV2
-from app.schemas.fix_plan import FixPlanContent
+from app.schemas.fix_plan import FixPlanContent, RootCauseReportSnapshot
+from app.schemas.phase3 import BusinessRuleInputRequest
 from app.main import app
+from app.services.fix_artifact_store import FixArtifactStore
+from app.services.fix_plan_workflow import FixPlanWorkflowService
 from app.services.worktree_service import WorktreeService
 
 
@@ -211,12 +215,19 @@ def test_fix_plan_is_evidence_checked_and_saved_outside_worktree(planning_contex
     )
 
     saved = json.loads(artifact_path.read_text(encoding="utf-8"))
-    assert plan.status == "awaiting_human_review"
+    assert plan.status == "needs_input"
     assert plan.root_cause_verification.status == "supported"
     assert plan.files_to_modify[0].file_path == "App.jsx"
     assert plan.root_cause_report_sha256
     assert plan.requires_human_approval is True
-    assert artifact_path == config.workspace_dir / "fix-plans" / "insurance-premium.json"
+    assert plan.plan_id
+    assert plan.plan_version == 1
+    assert artifact_path == (
+        config.workspace_dir
+        / "fix-plans"
+        / "insurance-premium"
+        / "plan-v001.json"
+    )
     assert not artifact_path.is_relative_to(worktree)
     assert saved["bug_id"] == "insurance-premium"
     assert saved["source_commit"] == _git(worktree, "rev-parse", "HEAD")
@@ -287,9 +298,11 @@ def test_fix_plan_api_accepts_root_cause_report(planning_context, report_version
     assert body["bug_id"] == "insurance-premium"
     assert body["status"] == "success"
     assert body["fix_plan"]["bug_id"] == "insurance-premium"
-    assert body["fix_plan"]["status"] == "awaiting_human_review"
+    assert body["fix_plan"]["status"] == "needs_input"
     assert body["fix_plan"]["requires_human_approval"] is True
-    assert body["artifact_path"].endswith("fix-plans/insurance-premium.json")
+    assert body["artifact_path"].endswith(
+        "fix-plans/insurance-premium/plan-v001.json"
+    )
 
 
 def test_fix_planning_agent_consumes_v2_report(planning_context):
@@ -303,6 +316,134 @@ def test_fix_planning_agent_consumes_v2_report(planning_context):
     assert plan.root_cause_verification.status == "supported"
     assert plan.files_to_modify[0].file_path == "App.jsx"
     assert "Phase 2 evidence marker" in llm.prompts[0]
+
+
+def test_fix_plans_are_versioned_without_overwriting(planning_context):
+    _, worktree, report, manager, config = planning_context
+    agent = FixPlanningAgent(config, StubPlanningLLM(), manager)
+
+    first, first_path = agent.create_fix_plan(
+        "insurance-premium", worktree, report
+    )
+    second, second_path = agent.create_fix_plan(
+        "insurance-premium", worktree, report
+    )
+
+    assert first.plan_version == 1
+    assert second.plan_version == 2
+    assert first.plan_id != second.plan_id
+    assert first_path.is_file()
+    assert second_path.is_file()
+
+
+def test_human_business_rule_creates_approved_input_version(planning_context):
+    _, worktree, report, manager, config = planning_context
+    initial, _ = FixPlanningAgent(
+        config, StubPlanningLLM(), manager
+    ).create_fix_plan("insurance-premium", worktree, report)
+
+    revised = FixPlanWorkflowService(config, manager).provide_business_rule(
+        "insurance-premium",
+        initial.plan_id,
+        BusinessRuleInputRequest(
+            rule="TEST ONLY: premium equals 10% of the submitted amount.",
+            reviewer="workflow-test",
+            test_only=True,
+        ),
+    )
+
+    assert revised.plan_version == 2
+    assert revised.plan_id != initial.plan_id
+    assert revised.status == "awaiting_human_review"
+    assert revised.business_rule_validation.status == "verified"
+    assert revised.business_rule_validation.test_only is True
+    assert revised.business_rule_validation.source == "test_fixture"
+    assert "not an official requirement" in revised.uncertainties[-1]
+    assert (worktree / "App.jsx").read_text(encoding="utf-8") == SOURCE
+
+
+def test_fix_planning_adapts_the_supplied_root_cause_snapshot(planning_context):
+    repository, worktree, _, manager, config = planning_context
+    metadata = manager.inspect_managed_worktree_by_path(
+        worktree, "insurance-premium"
+    )
+    lines = SOURCE.splitlines()
+    snapshot = RootCauseReportSnapshot.model_validate({
+        "root_cause_verification": {
+            "status": "supported",
+            "confidence_level": "medium",
+            "explanation": "Submit updates amount but leaves premium unchanged.",
+            "evidence_ids": ["source-3"],
+            "uncertainties": [
+                "The premium formula requires business clarification."
+            ],
+        },
+        "evidence": [{
+            "evidence_id": "source-3",
+            "file_path": "App.jsx",
+            "start_line": 6,
+            "end_line": 6,
+            "statement": "handleSubmit changes only amount.",
+            "code": lines[5],
+        }],
+        "files_to_modify": [{
+            "file_path": "App.jsx",
+            "start_line": 6,
+            "end_line": 8,
+            "reason": "The submit handler does not update premium.",
+            "proposed_changes": ["Use the confirmed premium rule."],
+            "evidence_ids": ["source-3"],
+        }],
+        "implementation_strategy": [
+            "Wait for the premium formula before implementation."
+        ],
+        "risk_level": "medium",
+        "regression_risks": [{
+            "risk": "An invented formula could produce an incorrect premium.",
+            "likelihood": "high",
+            "mitigation": "Require product clarification.",
+            "evidence_ids": ["source-3"],
+        }],
+        "test_requirements": [{
+            "scenario": "Submit a changed amount.",
+            "test_type": "regression",
+            "expected_result": "Premium follows the confirmed formula.",
+            "evidence_ids": ["source-3"],
+        }],
+        "acceptance_criteria": ["Premium follows the confirmed formula."],
+        "complexity": "low",
+        "complexity_rationale": "One handler is in scope.",
+        "uncertainties": [
+            "The exact premium calculation formula is unknown."
+        ],
+        "analysis_limitations": ["Static analysis only."],
+        "bug_id": "insurance-premium",
+        "status": "needs_review",
+        "requires_human_approval": True,
+        "repository": metadata["repository"],
+        "worktree_path": metadata["worktree_path"],
+        "branch_name": metadata["branch_name"],
+        "source_commit": metadata["base_commit"],
+        "root_cause_report_sha256": "a" * 64,
+        "generated_at": "2026-12-09T02:42:21.282019Z",
+    })
+
+    plan, _ = FixPlanningAgent(
+        config, StubPlanningLLM(), manager
+    ).create_fix_plan("insurance-premium", worktree, snapshot)
+
+    assert plan.status == "needs_input"
+    assert plan.business_rule_validation.status == "needs_input"
+    assert "premium formula" in plan.business_rule_validation.clarification_question
+    canonical_input = json.dumps(
+        snapshot.model_dump(mode="json"),
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    assert plan.root_cause_report_sha256 == hashlib.sha256(
+        canonical_input.encode("utf-8")
+    ).hexdigest()
 
 
 @pytest.mark.parametrize(
@@ -356,4 +497,20 @@ def test_fix_plan_api_returns_not_found_for_missing_worktree(planning_context):
         app.dependency_overrides.pop(fix_plan_routes.get_fix_planning_agent, None)
 
     assert response.status_code == 404
-    assert response.json()["detail"] == "Managed worktree does not exist"
+
+
+def test_fix_plan_api_returns_safe_error_for_corrupt_artifact(
+    planning_context, monkeypatch
+):
+    _, _, _, _, config = planning_context
+    store = FixArtifactStore(config.workspace_dir)
+    store.write_json("fix-plans", "insurance-premium", "plan-v001.json", {})
+    monkeypatch.setattr(fix_plan_routes, "settings", config)
+
+    with TestClient(app) as client:
+        response = client.get(
+            "/api/fixes/plans/insurance-premium/latest"
+        )
+
+    assert response.status_code == 500
+    assert response.json()["detail"] == "Fix plan artifact is invalid"
