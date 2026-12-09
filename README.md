@@ -1,4 +1,4 @@
-# AI Bug Analysis Agent - Phase 1
+# AI Bug Analysis Agent - Phases 1 and 2
 
 Local, read-only analysis of a bug ticket, an MP4 recording and a React/Vue source
 folder (a Git repository root or a plain local directory). No code modification, dependency installation in the target repository,
@@ -73,18 +73,66 @@ The authoritative output shape is `BugAnalysisReport` in
 [app/schemas/bug_report.py](app/schemas/bug_report.py); it is also exposed in OpenAPI.
 Confidence is a model estimate, not a calibrated probability.
 
+## Phase 2: repository intelligence
+
+Phase 2 adds a versioned analysis route; the Phase 1 endpoint and JSON response
+remain unchanged:
+
+```sh
+curl --fail-with-body http://127.0.0.1:8000/api/v2/bugs/analyze \
+  -F 'title=Checkout total stays stale' \
+  -F 'description=Changing quantity does not update the total.' \
+  -F 'repo_path=/absolute/path/to/react-or-vue-repo' \
+  -F 'video=@/absolute/path/to/recording.mp4;type=video/mp4'
+```
+
+The v2 response extends `BugAnalysisReport` with `repository_intelligence`:
+
+- Bounded repository inventory, framework/version and language/config metadata.
+- Tree-sitter symbols, props/emits, React hooks and Vue composables.
+- Resolved one-hop React/Vue component import relationships.
+- Statically recognized API calls and state/store patterns.
+- Ranked source excerpts with locations and relevance reasons.
+- React state declarations/setters, update call sites, hook dependencies, rendered
+  state, JSX props/callbacks and event-handler relationships where statically
+  visible in the selected components.
+- Exact source evidence with line ranges, inferred root-cause assessments,
+  video-observation correlations, and explicit data-flow gaps.
+- Scan/parser coverage, skipped-file reasons, parse errors and exact bounded
+  context-package size.
+
+State-flow and component relationships are static findings, not runtime proof.
+Absence findings are scoped to successfully parsed relevant files; sampled video
+frames do not prove an exact click. The Phase 1 endpoint and schema are unchanged.
+
+The scanner reads only bounded JS/JSX/TS/TSX/Vue files plus selected config
+files; it skips hidden, generated, vendor, binary and oversized inputs. Git
+repositories use tracked and non-ignored untracked paths. Plain folders apply
+root `.gitignore` rules and exclude common ignored folders; nested ignore files
+are not evaluated. Context sent to the model is relevance-ranked and capped by
+`MAX_CONTEXT_CHARS`; the inventory and full repository are never uploaded.
+
+React/JS/TS syntax is parsed with Tree-sitter grammars. Vue SFC/template
+structure is parsed as HTML, and each Vue script block is parsed with its JS/TS
+grammar. Vue Options API, Composition API, Vuex and Pinia patterns are static
+signals, not runtime proof. Project-specific aliases and indirect data flow may
+not resolve. The default retriever is local lexical/structural ranking; there is
+no vector database or embedding API enabled by default.
+
 ## Architecture
 
 | Layer | Location | Responsibility |
 |---|---|---|
-| API | `app/api/bug_routes.py` | Multipart validation, upload limits, cleanup, HTTP errors |
-| Orchestration | `app/agents/bug_agent.py` | Video -> targeted search -> report -> evidence validation |
+| API | `app/api/bug_routes.py` | Versioned multipart endpoints, upload limits, cleanup, HTTP errors |
+| Orchestration | `app/agents/bug_agent.py` | Video -> targeted search -> report -> optional v2 enrichment and evidence validation |
 | Prompts | `app/agents/prompts.py` | Trusted instructions separate from JSON-encoded untrusted data |
 | LLM | `app/services/llm_service.py` | Typed `AnalysisLLM` protocol; LiteLLM adapter for Gemini/OpenAI |
 | Video | `app/services/video_service.py` | FFprobe metadata, FFmpeg JPEG extraction with timestamps |
 | Repository | `app/services/repository_service.py` | Read-only Git inventory or bounded source-folder walk and framework detection |
 | Search | `app/tools/code_search.py` | Bounded lexical ranking and match-centered excerpts |
 | Schemas | `app/schemas/bug_report.py` | Pydantic inputs to services and validated provider outputs |
+| Phase 2 scanner/parser | `app/services/repository_scanner.py`, `app/services/tree_sitter_parser.py` | Bounded inventory and local structural extraction |
+| Phase 2 retrieval/context | `app/services/code_intelligence.py`, `app/services/context_builder.py` | Relevance ranking and strict character-budgeted LLM context |
 
 1. Validate the local source folder before calling the provider.
 2. Sample evenly across the recording, including the first and last decodable
@@ -115,6 +163,7 @@ Uploads use unique request directories and are deleted on success or failure.
 | `MAX_FILE_CHARS` | 6000 | Maximum characters per excerpt |
 | `MAX_SCAN_FILES` | 5000 | Maximum eligible source files scanned |
 | `MAX_FILE_BYTES` | 512000 | Skip larger local files |
+| `MAX_CONTEXT_CHARS` | 30000 | Maximum serialized v2 context sent to the LLM (5,000-100,000) |
 | `LLM_TIMEOUT` | 120 | Timeout per provider call, seconds; retries HTTP 503 up to twice (1s, 2s backoff) |
 | `WORKSPACE_DIR` | `workspace` | Temporary-upload parent directory |
 
@@ -155,12 +204,13 @@ No live provider result is included or claimed.
   immunity to injection or incorrect reasoning.
 - Sparse frames can miss brief events and do not establish all clicks, timing,
   audio or network behavior. Reproduction steps can be tentative.
-- Lexical search is not AST/dependency analysis. Large/minified files, ignored
-  files, unmatched imports, monorepo package metadata and indirect dependencies
-  may be missed. Framework detection uses the root package manifest.
-- Plain-folder mode cannot apply `.gitignore` rules; it excludes hidden and common
-  generated/vendor directories instead. Review what is present in the selected
-  source folder before analysis.
+- Phase 1 retrieval is lexical. Phase 2 adds Tree-sitter structure and only a
+  one-hop component graph; large/minified files, project aliases, indirect
+  dependencies, dynamic API endpoints and monorepo package metadata may be
+  missed. Framework detection uses the root package manifest.
+- Plain-folder mode applies the root `.gitignore` only; nested ignore files are
+  not evaluated. It also excludes hidden and common generated/vendor paths.
+  Review the selected source folder before analysis.
 - File/line snippets and sampled timestamps are mechanically checked, but
   narrative evidence and causal reasoning still require human review. Confidence
   is not proof. Reports should distinguish observed facts from hypotheses.

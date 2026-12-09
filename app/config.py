@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     max_file_bytes: int = Field(default=512000, ge=1024, le=2000000)
     max_video_seconds: int = Field(default=600, ge=1, le=3600)
     llm_timeout: int = Field(default=120, ge=1, le=600)
+    max_context_chars: int = Field(default=30000, ge=5000, le=100000)
 
     app_env: str = "development"
 

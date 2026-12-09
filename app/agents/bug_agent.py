@@ -4,6 +4,13 @@ from app.agents.prompts import build_bug_prompt, build_video_prompt
 from app.config import Settings, settings
 from app.errors import ProviderError
 from app.schemas.bug_report import BugAnalysisReport, RepositoryContext, VideoAnalysis
+from app.schemas.code_intelligence import BugAnalysisReportV2
+from app.services.code_intelligence import analyze_codebase
+from app.services.context_builder import (
+    assess_root_causes,
+    build_context,
+    build_enhanced_report_prompt,
+)
 from app.services.llm_service import AnalysisLLM, LiteLLMService
 from app.services.repository_service import analyze_repository, validate_source_folder
 from app.services.video_service import extract_video_frames
@@ -56,3 +63,56 @@ def run_bug_analysis(
         *repository.limitations, *video.limitations, *report.analysis_limitations,
     ]))
     return report
+
+
+def run_bug_analysis_v2(
+    title: str, description: str, video_path: Path, repo_path: Path,
+    llm: AnalysisLLM | None = None, config: Settings = settings,
+) -> BugAnalysisReportV2:
+    report = run_bug_analysis(
+        title, description, video_path, repo_path, llm=llm, config=config,
+    )
+    service = llm if llm is not None else LiteLLMService(config)
+    query = "\n".join([
+        title,
+        description,
+        report.bug_summary,
+        report.expected_behavior,
+        report.actual_behavior,
+        *(hypothesis.description for hypothesis in report.root_cause_hypotheses),
+        *(step for step in report.reproduction_steps),
+    ])
+    analysis = analyze_codebase(
+        repo_path,
+        query,
+        [reference.file_path for reference in report.relevant_files],
+        max_scan_files=config.max_scan_files,
+        max_file_bytes=config.max_file_bytes,
+        max_snippet_chars=config.max_file_chars,
+        max_results=config.max_source_files,
+    )
+    built = build_context(report, analysis, config.max_context_chars)
+    intelligence = built.intelligence
+    if built.source_context.files:
+        enhanced = service.generate(
+            build_enhanced_report_prompt(built.prompt_context),
+            BugAnalysisReport,
+            [],
+        )
+        validate_code_references(enhanced, built.source_context)
+        if enhanced.video_observations != report.video_observations:
+            raise ProviderError("Enhanced report changed the supplied video observations")
+        enhanced.analysis_limitations = list(dict.fromkeys([
+            *enhanced.analysis_limitations, *analysis.limitations,
+        ]))
+        report = enhanced
+        intelligence = intelligence.model_copy(update={
+            "root_cause_assessments": assess_root_causes(
+                report, analysis, intelligence.source_evidence,
+            ),
+        })
+    result = BugAnalysisReportV2.model_validate({
+        **report.model_dump(),
+        "repository_intelligence": intelligence.model_dump(),
+    })
+    return result
