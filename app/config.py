@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     app_env: str = "development"
 
     workspace_dir: Path = Path("workspace")
+    worktree_root: Path = Path.home() / ".ai-bug-analysis-agent" / "worktrees"
 
 
 settings = Settings()

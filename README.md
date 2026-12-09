@@ -1,4 +1,4 @@
-# AI Bug Analysis Agent - Phases 1 and 2
+# AI Bug Analysis Agent - Phases 1, 2 and 3
 
 Local, read-only analysis of a bug ticket, an MP4 recording and a React/Vue source
 folder (a Git repository root or a plain local directory). No code modification, dependency installation in the target repository,
@@ -119,11 +119,51 @@ signals, not runtime proof. Project-specific aliases and indirect data flow may
 not resolve. The default retriever is local lexical/structural ranking; there is
 no vector database or embedding API enabled by default.
 
+## Phase 3: isolated Git worktrees
+
+The worktree manager prepares a clean, dedicated branch and worktree for a fix
+planning agent. It accepts a bug ID and repository path independently of the
+Phase 1/2 report schema; callers can pass the report's repository path without
+coupling Git operations to React, Vue, or analysis details.
+
+```sh
+curl --fail-with-body http://127.0.0.1:8000/api/fixes/worktrees \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "bug_id": "insurance-premium",
+    "repo_path": "/path/to/project-test/bug-demo",
+    "base_ref": "HEAD"
+  }'
+```
+
+The response includes the resolved repository root, `fix/insurance-premium`
+branch, external worktree path, immutable base commit SHA and `created` status.
+Creation rejects dirty repositories, invalid refs/branches, existing branches
+and path collisions. Cleanup accepts the returned path:
+
+```sh
+curl --fail-with-body -X DELETE http://127.0.0.1:8000/api/fixes/worktrees \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "repo_path": "/path/to/project-test/bug-demo",
+    "worktree_path": "/path/to/ai-bug-analysis-agent-worktrees/bug-demo-<id>/insurance-premium"
+  }'
+```
+
+Only paths recorded as manager-owned and still registered by Git can be
+removed. Cleanup rejects uncommitted changes unless the request explicitly
+sets `"force": true`; the associated branch is never deleted. The manager
+serializes create/cleanup operations using a lock under the configured root.
+Git necessarily updates its shared administrative metadata (`.git` or the
+common Git directory) when registering a worktree and branch; it does not
+change the original worktree's checked-out files or branch.
+
 ## Architecture
 
 | Layer | Location | Responsibility |
 |---|---|---|
 | API | `app/api/bug_routes.py` | Versioned multipart endpoints, upload limits, cleanup, HTTP errors |
+| Fix API | `app/api/fix_routes.py` | Create and safely clean up managed Git worktrees |
 | Orchestration | `app/agents/bug_agent.py` | Video -> targeted search -> report -> optional v2 enrichment and evidence validation |
 | Prompts | `app/agents/prompts.py` | Trusted instructions separate from JSON-encoded untrusted data |
 | LLM | `app/services/llm_service.py` | Typed `AnalysisLLM` protocol; LiteLLM adapter for Gemini/OpenAI |
@@ -133,6 +173,7 @@ no vector database or embedding API enabled by default.
 | Schemas | `app/schemas/bug_report.py` | Pydantic inputs to services and validated provider outputs |
 | Phase 2 scanner/parser | `app/services/repository_scanner.py`, `app/services/tree_sitter_parser.py` | Bounded inventory and local structural extraction |
 | Phase 2 retrieval/context | `app/services/code_intelligence.py`, `app/services/context_builder.py` | Relevance ranking and strict character-budgeted LLM context |
+| Git worktrees | `app/services/git_service.py`, `app/services/worktree_service.py` | Validated Git operations, isolated worktrees, ownership and safe cleanup |
 
 1. Validate the local source folder before calling the provider.
 2. Sample evenly across the recording, including the first and last decodable
@@ -166,6 +207,7 @@ Uploads use unique request directories and are deleted on success or failure.
 | `MAX_CONTEXT_CHARS` | 30000 | Maximum serialized v2 context sent to the LLM (5,000-100,000) |
 | `LLM_TIMEOUT` | 120 | Timeout per provider call, seconds; retries HTTP 503 up to twice (1s, 2s backoff) |
 | `WORKSPACE_DIR` | `workspace` | Temporary-upload parent directory |
+| `WORKTREE_ROOT` | `~/.ai-bug-analysis-agent/worktrees` | External root for managed fix worktrees and ownership records |
 
 The upload limit is 100 MiB. Title/description limits are 500/20,000 characters.
 Git commands time out after 15 seconds; each media command after 30 seconds.
@@ -182,6 +224,9 @@ LITELLM_LOCAL_MODEL_COST_MAP=True python -m pytest -q
 LITELLM_LOCAL_MODEL_COST_MAP=True python -m pytest -q \
   tests/test_workflow.py::test_real_media_git_and_multipart_workflow
 ```
+
+Worktree integration tests create temporary Git repositories and do not touch
+other local repositories.
 
 Tests generate a temporary Git repository and a real synthetic MP4 with FFmpeg.
 Provider calls are explicitly stubbed: they validate plumbing and error handling,
@@ -217,5 +262,8 @@ No live provider result is included or claimed.
 - The target repository should remain stable during analysis; this MVP does not
   create an immutable snapshot. Local files and report responses are not persisted
   beyond the request unless you save the JSON yourself.
+- Worktree operations leave original checked-out files and branch unchanged, but
+  Git updates its shared administrative metadata to register the new worktree
+  and branch.
 
 Automated fixes and running target-repository tests are intentionally out of scope.
