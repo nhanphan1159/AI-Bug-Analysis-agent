@@ -158,12 +158,54 @@ Git necessarily updates its shared administrative metadata (`.git` or the
 common Git directory) when registering a worktree and branch; it does not
 change the original worktree's checked-out files or branch.
 
+## M2: evidence-based fix plans
+
+Phase 1 returns a `BugAnalysisReport`; Phase 2 returns that report extended with
+`repository_intelligence`. Neither analysis endpoint persists its response, so
+pass the complete JSON response as `root_cause_report`:
+
+```sh
+REPORT=/tmp/insurance-premium-phase1-report.json
+jq -n \
+  --arg bug_id "insurance-premium" \
+  --arg worktree_path "/Users/teq-mac2019-001/.ai-bug-analysis-agent/worktrees/bug-demo-bbea759c74af/insurance-premium" \
+  --slurpfile report "$REPORT" \
+  '{bug_id: $bug_id, worktree_path: $worktree_path, root_cause_report: $report[0]}' |
+curl --fail-with-body http://127.0.0.1:8000/api/fixes/plans \
+  -H 'Content-Type: application/json' \
+  --data-binary @-
+```
+
+Save the unmodified JSON response from `/api/bugs/analyze` or
+`/api/v2/bugs/analyze` at `$REPORT` before running the command. No fields are
+reconstructed or defaulted. `worktree_path` is the path returned by M1; the
+planner resolves the original repository and bug association from M1's manager
+record. Missing report fields return FastAPI's structured HTTP 422 validation
+details.
+
+The planner verifies that the worktree is application-managed, clean, and still
+at its M1 base commit. It scans the worktree read-only, checks the report's
+source citations against current code, then validates every generated evidence
+citation against exact source lines. Unsupported causes and missing business
+rules remain explicit uncertainties; M2 does not modify source code, run target
+tests, or approve implementation.
+
+The response contains top-level `bug_id` and `status: "success"`, the structured
+`fix_plan`, and its `artifact_path`. The latest plan is atomically saved outside
+the target worktree at
+`workspace/fix-plans/<bug_id>.json` and includes the source commit and a
+SHA-256 digest of the supplied report. A high-confidence, source-supported
+cause is marked `awaiting_human_review`; insufficient evidence produces
+`needs_review` without speculative file changes. Every plan requires human
+approval and is not authorization to proceed to M3.
+
 ## Architecture
 
 | Layer | Location | Responsibility |
 |---|---|---|
 | API | `app/api/bug_routes.py` | Versioned multipart endpoints, upload limits, cleanup, HTTP errors |
 | Fix API | `app/api/fix_routes.py` | Create and safely clean up managed Git worktrees |
+| Fix planning API | `app/api/fix_plan_routes.py` | Generate evidence-validated plans from Root Cause Reports |
 | Orchestration | `app/agents/bug_agent.py` | Video -> targeted search -> report -> optional v2 enrichment and evidence validation |
 | Prompts | `app/agents/prompts.py` | Trusted instructions separate from JSON-encoded untrusted data |
 | LLM | `app/services/llm_service.py` | Typed `AnalysisLLM` protocol; LiteLLM adapter for Gemini/OpenAI |
@@ -174,6 +216,7 @@ change the original worktree's checked-out files or branch.
 | Phase 2 scanner/parser | `app/services/repository_scanner.py`, `app/services/tree_sitter_parser.py` | Bounded inventory and local structural extraction |
 | Phase 2 retrieval/context | `app/services/code_intelligence.py`, `app/services/context_builder.py` | Relevance ranking and strict character-budgeted LLM context |
 | Git worktrees | `app/services/git_service.py`, `app/services/worktree_service.py` | Validated Git operations, isolated worktrees, ownership and safe cleanup |
+| Fix planning | `app/agents/fix_planning_agent.py`, `app/schemas/fix_plan.py` | Read-only source verification, structured plan validation and artifact persistence |
 
 1. Validate the local source folder before calling the provider.
 2. Sample evenly across the recording, including the first and last decodable
@@ -260,8 +303,8 @@ No live provider result is included or claimed.
   narrative evidence and causal reasoning still require human review. Confidence
   is not proof. Reports should distinguish observed facts from hypotheses.
 - The target repository should remain stable during analysis; this MVP does not
-  create an immutable snapshot. Local files and report responses are not persisted
-  beyond the request unless you save the JSON yourself.
+ create an immutable snapshot. Root Cause Reports remain caller-provided, while
+ generated Fix Plans are persisted under `workspace/fix-plans/`.
 - Worktree operations leave original checked-out files and branch unchanged, but
   Git updates its shared administrative metadata to register the new worktree
   and branch.
