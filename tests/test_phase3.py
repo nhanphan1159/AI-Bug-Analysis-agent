@@ -590,6 +590,118 @@ def test_modification_rolls_back_after_partial_write(phase3_context, monkeypatch
     assert _git(context["worktree"], "status", "--porcelain") == ""
 
 
+def test_modification_accepts_absolute_worktree_edit_path(phase3_context):
+    context = phase3_context
+    plan = _reviewed_plan(context)
+    target = context["worktree"] / "src/App.jsx"
+    agent = CodeModificationAgent(
+        context["config"],
+        ModificationLLM(path=str(target)),
+        context["worktrees"],
+    )
+
+    change = agent.modify("insurance-premium", plan.plan_id, context["worktree"])
+
+    assert change.changed_files[0].file_path == "src/App.jsx"
+    assert "setPremium((Number(amount) + 100) * 0.1);" in target.read_text()
+
+
+def test_modification_rejects_noop_patch(phase3_context):
+    context = phase3_context
+    plan = _reviewed_plan(context)
+    same = "    setAmount(Number(amount) + 100);"
+    agent = CodeModificationAgent(
+        context["config"],
+        ModificationLLM(before_text=same, after_text=same),
+        context["worktrees"],
+    )
+
+    with pytest.raises(CodeModificationError, match="does not change"):
+        agent.modify("insurance-premium", plan.plan_id, context["worktree"])
+
+    assert (context["worktree"] / "src/App.jsx").read_text() == SOURCE
+
+
+def test_modification_rejects_missing_target_file(phase3_context):
+    context = phase3_context
+    agent = CodeModificationAgent(
+        context["config"], ModificationLLM(), context["worktrees"]
+    )
+
+    with pytest.raises(CodeModificationBlockedError):
+        agent._read_approved_file(context["worktree"], "src/Missing.jsx")
+
+
+def test_modification_rejects_incorrect_worktree_path(phase3_context, tmp_path):
+    context = phase3_context
+    plan = _reviewed_plan(context)
+    llm = ModificationLLM()
+    agent = CodeModificationAgent(context["config"], llm, context["worktrees"])
+
+    for wrong in (tmp_path / "nowhere", context["repository"]):
+        with pytest.raises(CodeModificationBlockedError):
+            agent.modify("insurance-premium", plan.plan_id, wrong)
+
+    assert llm.calls == 0
+    assert (context["worktree"] / "src/App.jsx").read_text() == SOURCE
+    assert (context["repository"] / "src/App.jsx").read_text() == SOURCE
+
+
+def test_modification_restores_file_when_atomic_replace_fails(
+    phase3_context, monkeypatch
+):
+    context = phase3_context
+    plan = _reviewed_plan(context)
+    agent = CodeModificationAgent(
+        context["config"], ModificationLLM(), context["worktrees"]
+    )
+
+    def fail_replace(*_args):
+        raise OSError("simulated disk failure")
+
+    monkeypatch.setattr("app.agents.code_modification_agent.os.replace", fail_replace)
+    with pytest.raises(CodeModificationError, match="restored"):
+        agent.modify("insurance-premium", plan.plan_id, context["worktree"])
+
+    assert (context["worktree"] / "src/App.jsx").read_text() == SOURCE
+    assert _git(context["worktree"], "status", "--porcelain") == ""
+
+
+def test_modification_fails_when_post_write_content_is_wrong(
+    phase3_context, monkeypatch
+):
+    context = phase3_context
+    plan = _reviewed_plan(context)
+    agent = CodeModificationAgent(
+        context["config"], ModificationLLM(), context["worktrees"]
+    )
+
+    def write_wrong_content(worktree, replacements):
+        (worktree / "src/App.jsx").write_text(SOURCE + "// drift\n")
+
+    monkeypatch.setattr(agent, "_write_replacements", write_wrong_content)
+    with pytest.raises(CodeModificationError, match="Post-write verification"):
+        agent.modify("insurance-premium", plan.plan_id, context["worktree"])
+
+    assert (context["worktree"] / "src/App.jsx").read_text() == SOURCE
+
+
+def test_modification_fails_when_write_is_silently_skipped(
+    phase3_context, monkeypatch
+):
+    context = phase3_context
+    plan = _reviewed_plan(context)
+    agent = CodeModificationAgent(
+        context["config"], ModificationLLM(), context["worktrees"]
+    )
+    monkeypatch.setattr(agent, "_write_replacements", lambda *_args: None)
+
+    with pytest.raises(CodeModificationError, match="Post-write verification"):
+        agent.modify("insurance-premium", plan.plan_id, context["worktree"])
+
+    assert (context["worktree"] / "src/App.jsx").read_text() == SOURCE
+
+
 def test_modified_plan_invalidates_its_plan_approval(phase3_context):
     context = phase3_context
     plan = _reviewed_plan(context)

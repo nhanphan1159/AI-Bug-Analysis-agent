@@ -57,7 +57,9 @@ python -m samples.demo \
 
 The CLI prints the actual validated JSON report; it never substitutes a mock
 result. `--repo` accepts either a Git root or a plain source directory. Analysis
-can take several minutes. Equivalent multipart request:
+can take several minutes. Equivalent multipart request. Unlike the analysis-only CLI, this endpoint
+also creates a managed worktree and an M2 fix-plan proposal in the same
+request:
 
 ```sh
 curl --fail-with-body http://127.0.0.1:8000/api/bugs/analyze \
@@ -67,18 +69,18 @@ curl --fail-with-body http://127.0.0.1:8000/api/bugs/analyze \
   -F 'video=@/absolute/path/to/recording.mp4;type=video/mp4'
 ```
 
-The report contains summary, reproduction steps, expected/actual behavior,
-framework, relevant files with exact code and line ranges, root-cause hypotheses
-with evidence and confidence, suggested solutions, regression tests, unresolved
-questions, overall confidence, video observations and analysis limitations.
-The authoritative output shape is `BugAnalysisReport` in
-[app/schemas/bug_report.py](app/schemas/bug_report.py); it is also exposed in OpenAPI.
-Confidence is a model estimate, not a calibrated probability.
+The response retains the `BugAnalysisReport` fields at the top level and adds
+`bug_id`, `fix_plan` and `fix_plan_artifact_path`. The plan includes proposed
+files and changes, evidence, tests, uncertainties and a status. This endpoint
+requires a clean Git repository because it creates a managed worktree. It
+proposes changes only; it does not apply a patch. If the premium formula is
+unknown, the plan is returned with `status: "needs_input"` rather than inventing
+a formula. Confidence is a model estimate, not a calibrated probability.
 
 ## Phase 2: repository intelligence
 
-Phase 2 adds a versioned analysis route; the Phase 1 endpoint and JSON response
-remain unchanged:
+Phase 2 also exposes a versioned, analysis-only route. It returns a
+`BugAnalysisReport` extended with `repository_intelligence`:
 
 ```sh
 curl --fail-with-body http://127.0.0.1:8000/api/v2/bugs/analyze \
@@ -172,15 +174,16 @@ jq -n \
   --arg bug_id "insurance-premium" \
   --arg worktree_path "/path/to/managed-worktrees/bug-demo-<id>/insurance-premium" \
   --slurpfile report "$REPORT" \
-  '{bug_id: $bug_id, worktree_path: $worktree_path, root_cause_report: $report[0]}' |
+  '{bug_id: $bug_id, worktree_path: $worktree_path,
+    root_cause_report: ($report[0] | del(.bug_id, .fix_plan, .fix_plan_artifact_path))}' |
 curl --fail-with-body http://127.0.0.1:8000/api/fixes/plans \
   -H 'Content-Type: application/json' \
   --data-binary @-
 ```
 
-Save the unmodified JSON response from `/api/bugs/analyze` or
-`/api/v2/bugs/analyze` at `$REPORT` before running the command. No fields are
-reconstructed or defaulted. `worktree_path` is the path returned by M1; the
+Save the JSON response at `$REPORT` before running the standalone M2 command.
+The `/api/bugs/analyze` route already runs M1 and M2 in one request; use the
+standalone command only when supplying a report from another source. The
 planner resolves the original repository and bug association from M1's manager
 record. Missing report fields return FastAPI's structured HTTP 422 validation
 details.

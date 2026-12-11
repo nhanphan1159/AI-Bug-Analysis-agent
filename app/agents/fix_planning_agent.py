@@ -145,10 +145,10 @@ class FixPlanningAgent:
         )
         business_rule = self._business_rule_from_report(report, draft)
         status = (
-            "needs_review"
-            if not root_cause_supported
-            else "needs_input"
+            "needs_input"
             if business_rule.status != "verified"
+            else "needs_review"
+            if not root_cause_supported
             else "awaiting_human_review"
         )
         plan = FixPlan.model_validate({
@@ -210,6 +210,13 @@ class FixPlanningAgent:
         source_documents: dict[str, SourceDocument],
         analyzed_paths: set[str],
     ) -> None:
+        if (
+            draft.root_cause_verification.status == "supported"
+            and not draft.root_cause_verification.evidence_ids
+        ):
+            raise ProviderError(
+                "Supported root cause verification must reference valid evidence IDs"
+            )
         evidence_by_id = {item.evidence_id: item for item in draft.evidence}
         if len(evidence_by_id) != len(draft.evidence):
             raise ProviderError("Fix plan contains duplicate evidence IDs")

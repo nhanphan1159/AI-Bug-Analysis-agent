@@ -19,6 +19,7 @@ from app.schemas.phase3 import (
     CodeChangeReport,
     CodePatchProposal,
 )
+from app.services.execution_gate import authorize_m3_execution
 from app.services.fix_artifact_store import ArtifactStoreError, FixArtifactStore
 from app.services.git_service import GitError, GitService
 from app.services.llm_service import AnalysisLLM, LiteLLMService
@@ -61,66 +62,33 @@ class CodeModificationAgent:
         bug_id: str,
         plan_id: str,
         worktree_path: Path | str,
+        require_plan_approval: bool = True,
     ) -> CodeChangeReport:
-        plan_path = self.artifacts.plan_path(bug_id, plan_id)
-        plan = FixPlan.model_validate(self.artifacts.read_json(plan_path))
-        latest_plan = FixPlan.model_validate(
-            self.artifacts.read_json(self.artifacts.latest_plan_path(bug_id))
+        auth, plan, metadata = authorize_m3_execution(
+            bug_id=bug_id,
+            plan_id=plan_id,
+            worktree_path=worktree_path,
+            artifacts=self.artifacts,
+            worktrees=self.worktrees,
+            git=self.git,
+            approvals=self.approvals,
+            require_plan_approval=require_plan_approval,
         )
-        if latest_plan.plan_id != plan.plan_id:
-            raise CodeModificationBlockedError("Fix plan is stale")
-        if plan.bug_id != bug_id or plan.plan_id != plan_id:
+        if not auth.authorized or plan is None or metadata is None:
             raise CodeModificationBlockedError(
-                "Fix plan does not belong to the requested bug"
+                auth.reason or "M3 execution authorization denied"
             )
-        metadata = self.worktrees.inspect_managed_worktree_by_path(
-            worktree_path, bug_id
-        )
         worktree = Path(metadata["worktree_path"])
-        try:
-            self.artifacts.ensure_outside(worktree)
-        except ArtifactStoreError as exc:
-            raise CodeModificationBlockedError(
-                "Code change artifacts must be saved outside the worktree"
-            ) from exc
-        if (
-            Path(plan.worktree_path).resolve() != worktree
-            or plan.repository != metadata["repository"]
-            or plan.branch_name != metadata["branch_name"]
-            or plan.source_commit != metadata["base_commit"]
-        ):
-            raise CodeModificationBlockedError(
-                "Fix plan does not match the managed worktree"
-            )
-        if self.git.get_current_commit(worktree) != plan.source_commit:
-            raise CodeModificationBlockedError("Fix plan is stale")
-        if self.git.get_worktree_status(worktree):
-            raise CodeModificationBlockedError(
-                "Code modification requires a clean worktree"
-            )
-        if plan.business_rule_validation.status != "verified":
-            raise CodeModificationBlockedError(
-                "A verified business rule is required before code modification"
-            )
-        if not plan.files_to_modify:
-            raise CodeModificationBlockedError(
-                "Approved fix plan does not authorize file changes"
-            )
-        approval = self.approvals.get_plan_approval(plan)
-        if (
-            approval is None
-            or not approval.valid
-            or approval.decision != "approved"
-        ):
-            raise CodeModificationBlockedError(
-                "Fix plan has not been approved by a human"
-            )
-        try:
-            require_action("plan_approved", "modify")
-        except InvalidWorkflowTransition as exc:
-            raise CodeModificationBlockedError(str(exc)) from exc
+        if require_plan_approval:
+            try:
+                require_action("plan_approved", "modify")
+            except InvalidWorkflowTransition as exc:
+                raise CodeModificationBlockedError(str(exc)) from exc
 
-        allowed_paths = {change.file_path for change in plan.files_to_modify}
+        allowed_paths = {
+            self._normalize_path(worktree, change.file_path)
+            for change in plan.files_to_modify
+        }
         source_bytes = {
             path: self._read_approved_file(worktree, path)
             for path in sorted(allowed_paths)
@@ -138,6 +106,12 @@ class CodeModificationAgent:
             CodePatchProposal,
             [],
         )
+        proposal = proposal.model_copy(update={"edits": [
+            edit.model_copy(
+                update={"file_path": self._normalize_path(worktree, edit.file_path)}
+            )
+            for edit in proposal.edits
+        ]})
         replacements = self._validate_and_apply_edits(
             proposal, allowed_paths, source_text
         )
@@ -164,7 +138,12 @@ class CodeModificationAgent:
         )
         try:
             self._write_replacements(worktree, replacements)
+            self._verify_written(worktree, replacements)
             diff_after = self.git.get_diff(worktree)
+            if not diff_after.strip():
+                raise CodeModificationError(
+                    "Post-write verification failed: worktree has no diff"
+                )
             changed_paths = self.git.get_changed_paths(worktree)
             if changed_paths != set(replacements):
                 raise CodeModificationError(
@@ -246,6 +225,38 @@ class CodeModificationAgent:
             raise CodeModificationBlockedError(
                 "Plan source file could not be read as UTF-8"
             ) from exc
+
+    @staticmethod
+    def _normalize_path(worktree: Path, file_path: str) -> str:
+        """Return a worktree-relative POSIX path; absolute paths must be inside it."""
+        if file_path.startswith("./"):
+            file_path = file_path[2:]
+        if file_path.startswith("/"):
+            try:
+                relative = Path(file_path).resolve().relative_to(worktree.resolve())
+            except ValueError as exc:
+                raise CodeModificationBlockedError(
+                    "Source path must remain inside the managed worktree"
+                ) from exc
+            return relative.as_posix()
+        return file_path
+
+    @classmethod
+    def _verify_written(
+        cls, worktree: Path, replacements: dict[str, str]
+    ) -> None:
+        for file_path, expected in replacements.items():
+            try:
+                actual = cls._safe_path(worktree, file_path).read_bytes()
+            except OSError as exc:
+                raise CodeModificationError(
+                    f"Post-write verification failed: cannot read {file_path}"
+                ) from exc
+            if actual != expected.encode("utf-8"):
+                raise CodeModificationError(
+                    f"Post-write verification failed: {file_path} does not "
+                    "contain the expected content"
+                )
 
     @staticmethod
     def _safe_path(worktree: Path, file_path: str) -> Path:
@@ -366,6 +377,8 @@ class CodeModificationAgent:
             for file_path, content in originals.items():
                 path = cls._safe_path(worktree, file_path)
                 path.write_bytes(content)
+                if path.read_bytes() != content:
+                    raise CodeModificationError("Rollback content mismatch")
         except (OSError, CodeModificationError) as exc:
             logger.critical(
                 "Could not roll back code modification (%s)", type(exc).__name__

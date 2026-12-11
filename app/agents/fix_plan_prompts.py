@@ -22,10 +22,15 @@ def build_fix_plan_prompt(
         "Use original 1-based line numbers. Every planned file must have source evidence "
         "and must be present in the supplied search results. Include concrete regression "
         "risks, test requirements, acceptance criteria, a confidence level, and a "
-        "low/medium/high/unknown complexity and risk estimate. If the root cause is not "
-        "supported with high confidence, leave speculative file changes empty and state "
-        "what evidence or decisions are needed. The plan is for human review and is not "
-        "approval to implement.\n"
+        "low/medium/high/unknown complexity and risk estimate. If the code-level root "
+        "cause is verified in the supplied source context (e.g., a handler clearly omits "
+        "updating a state variable) and only a business rule or formula is missing, mark "
+        "root_cause_verification.status as 'supported' with confidence_level 'high', "
+        "populate files_to_modify with the verified target file(s) from evidence, and "
+        "record the missing formula in uncertainties and unresolved_questions. Otherwise, "
+        "if the code-level root cause itself is not supported with high confidence, leave "
+        "speculative file changes empty and state what evidence or decisions are needed. "
+        "The plan is for human review and is not approval to implement.\n"
         + json.dumps({
             "bug_id": bug_id,
             "repository": repository,
