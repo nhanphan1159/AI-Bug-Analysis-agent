@@ -1,4 +1,7 @@
 import json
+import subprocess
+from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -10,6 +13,30 @@ from app.errors import ProviderError
 from app.main import app
 from app.schemas.bug_report import BugAnalysisReport, VideoAnalysis
 from app.schemas.code_intelligence import BugAnalysisReportV2
+from app.schemas.fix_plan import FixPlan
+
+
+def _commit_test_repository(repository):
+    subprocess.run(
+        ["git", "-C", str(repository), "config", "user.name", "API Test"],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(repository), "config", "user.email", "api-test@example.invalid"],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(repository), "add", "."],
+        check=True,
+        capture_output=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(repository), "commit", "-m", "initial test source"],
+        check=True,
+        capture_output=True,
+    )
 
 
 class StubLLM:
@@ -73,9 +100,104 @@ class StubLLM:
         })
 
 
+def _stub_proposal_planner(tmp_path):
+    class Git:
+        def validate_repository(self, repo_path):
+            return Path(repo_path).resolve()
+
+        def get_worktree_status(self, repo_path):
+            return ""
+
+    class Worktrees:
+        def __init__(self):
+            self.git = Git()
+            self.repository = None
+
+        def create_worktree(self, bug_id, repo_path, base_ref="HEAD"):
+            self.repository = str(Path(repo_path).resolve())
+            return {
+                "bug_id": bug_id,
+                "repository": self.repository,
+                "branch_name": f"fix/{bug_id}",
+                "worktree_path": str(tmp_path / "worktrees" / bug_id),
+                "base_commit": "a" * 40,
+                "status": "created",
+            }
+
+        def cleanup_worktree(self, repo_path, worktree_path):
+            return {"worktree_path": str(worktree_path), "status": "removed"}
+
+    class Planner:
+        def __init__(self):
+            self.worktrees = Worktrees()
+
+        def create_fix_plan(self, bug_id, worktree_path, report):
+            plan = FixPlan.model_validate({
+                "root_cause_verification": {
+                    "status": "supported",
+                    "confidence_level": "high",
+                    "explanation": "The report identifies a state update gap.",
+                    "evidence_ids": [],
+                    "uncertainties": [],
+                },
+                "evidence": [],
+                "files_to_modify": [],
+                "implementation_strategy": [
+                    "Confirm the premium formula before implementation."
+                ],
+                "risk_level": "medium",
+                "regression_risks": [{
+                    "risk": "An assumed formula could calculate the wrong premium.",
+                    "likelihood": "medium",
+                    "mitigation": "Use a confirmed business rule.",
+                    "evidence_ids": [],
+                }],
+                "test_requirements": [{
+                    "scenario": "Submit a changed amount using the confirmed rule.",
+                    "test_type": "regression",
+                    "expected_result": "The premium matches the confirmed calculation.",
+                    "evidence_ids": [],
+                }],
+                "acceptance_criteria": [
+                    "Premium updates using the confirmed calculation rule."
+                ],
+                "complexity": "low",
+                "complexity_rationale": "The proposed change is localized.",
+                "uncertainties": ["The premium formula is not confirmed."],
+                "analysis_limitations": [],
+                "business_rule_validation": {
+                    "status": "needs_input",
+                    "required": True,
+                    "rule": None,
+                    "source": "report",
+                    "reviewer": None,
+                    "test_only": False,
+                    "clarification_question": "What is the approved premium formula?",
+                },
+                "plan_id": "stub-plan",
+                "plan_version": 1,
+                "workflow_id": None,
+                "bug_id": bug_id,
+                "status": "needs_input",
+                "requires_human_approval": True,
+                "repository": self.worktrees.repository,
+                "worktree_path": str(worktree_path),
+                "branch_name": f"fix/{bug_id}",
+                "source_commit": "a" * 40,
+                "root_cause_report_sha256": "b" * 64,
+                "generated_at": datetime.now(timezone.utc),
+            })
+            return plan, tmp_path / "plan-v001.json"
+
+    return Planner()
+
+
 @pytest.fixture
 def client(monkeypatch, tmp_path):
     monkeypatch.setattr(bug_routes.settings, "workspace_dir", tmp_path / "workspace")
+    monkeypatch.setattr(
+        bug_routes.settings, "worktree_root", tmp_path / "managed-worktrees"
+    )
     stub = StubLLM()
     app.dependency_overrides[bug_routes.get_llm] = lambda: stub
     with TestClient(app) as client:
@@ -85,20 +207,32 @@ def client(monkeypatch, tmp_path):
 
 def test_real_media_git_and_multipart_workflow(client, repository, mp4):
     client, stub = client
-    original = (repository / "Cart.tsx").read_bytes()
-    response = client.post(
-        "/api/bugs/analyze",
-        data={
-            "title": "Display issue",
-            "description": " ".join(f"noise{i}" for i in range(120)),
-            "repo_path": str(repository),
-        },
-        files={"video": ("recording.mp4", mp4.read_bytes(), "video/mp4")},
+    app.dependency_overrides[bug_routes.get_fix_planning_agent] = (
+        lambda: _stub_proposal_planner(repository.parent)
     )
+    original = (repository / "Cart.tsx").read_bytes()
+    try:
+        response = client.post(
+            "/api/bugs/analyze",
+            data={
+                "title": "Display issue",
+                "description": " ".join(f"noise{i}" for i in range(120)),
+                "repo_path": str(repository),
+            },
+            files={"video": ("recording.mp4", mp4.read_bytes(), "video/mp4")},
+        )
+    finally:
+        app.dependency_overrides.pop(bug_routes.get_fix_planning_agent, None)
     assert response.status_code == 200, response.text
-    report = BugAnalysisReport.model_validate(response.json())
+    response_data = response.json()
+    report = BugAnalysisReport.model_validate({
+        key: response_data[key] for key in BugAnalysisReport.model_fields
+    })
     assert report.relevant_files[0].file_path == "Cart.tsx"
     assert report.video_observations[0].timestamp == 0
+    assert response_data["fix_plan"]["status"] == "needs_input"
+    assert response_data["bug_id"]
+    assert response_data["fix_plan_artifact_path"].endswith("plan-v001.json")
     assert len(stub.calls) == 2
     assert stub.calls[0][2]
     assert stub.calls[1][2] == []
@@ -121,10 +255,9 @@ def test_local_source_folder_without_git_workflow(client, tmp_path, mp4):
         data={"title": "Incorrect total", "description": "Total remains stale.", "repo_path": str(source)},
         files={"video": ("recording.mp4", mp4.read_bytes(), "video/mp4")},
     )
-    assert response.status_code == 200, response.text
-    assert response.json()["relevant_files"][0]["file_path"] == "Cart.tsx"
-    assert any("not a Git repository" in item for item in response.json()["analysis_limitations"])
-    assert len(stub.calls) == 2
+    assert response.status_code == 400, response.text
+    assert "Git repository" in response.json()["detail"]
+    assert len(stub.calls) == 0
 
 
 def test_v2_analysis_adds_bounded_repository_intelligence(client, repository, mp4):
@@ -148,15 +281,28 @@ def test_v2_analysis_adds_bounded_repository_intelligence(client, repository, mp
     assert len(stub.calls) == 3
 
 
-def test_v1_response_shape_remains_unchanged(client, repository, mp4):
+def test_v1_analysis_response_adds_fix_plan(client, repository, mp4):
     client, _ = client
-    response = client.post(
-        "/api/bugs/analyze",
-        data={"title": "Bug", "description": "Details", "repo_path": str(repository)},
-        files={"video": ("recording.mp4", mp4.read_bytes(), "video/mp4")},
+    app.dependency_overrides[bug_routes.get_fix_planning_agent] = (
+        lambda: _stub_proposal_planner(repository.parent)
     )
+    try:
+        response = client.post(
+            "/api/bugs/analyze",
+            data={"title": "Bug", "description": "Details", "repo_path": str(repository)},
+            files={"video": ("recording.mp4", mp4.read_bytes(), "video/mp4")},
+        )
+    finally:
+        app.dependency_overrides.pop(bug_routes.get_fix_planning_agent, None)
     assert response.status_code == 200, response.text
-    assert "repository_intelligence" not in response.json()
+    assert "bug_summary" in response.json()
+    body = response.json()
+    assert body["fix_plan"]["status"] == "needs_input"
+    assert body["code_changes"]["status"] == "needs_input"
+    assert body["code_changes"]["diff"] == ""
+    assert body["test_report"] is None
+    assert body["human_review"]["status"] == "needs_input"
+    assert body["fix_summary"] and body["test_cases"]
 
 
 @pytest.mark.parametrize("filename,data,status", [
@@ -166,6 +312,7 @@ def test_v1_response_shape_remains_unchanged(client, repository, mp4):
 ])
 def test_bad_uploads(client, repository, filename, data, status):
     client, stub = client
+    _commit_test_repository(repository)
     response = client.post(
         "/api/bugs/analyze",
         data={"title": "Bug", "description": "Details", "repo_path": str(repository)},
@@ -178,6 +325,7 @@ def test_bad_uploads(client, repository, filename, data, status):
 def test_upload_limit_and_cleanup(client, repository, monkeypatch):
     monkeypatch.setattr(bug_routes, "MAX_VIDEO_SIZE", 3)
     client, _ = client
+    _commit_test_repository(repository)
     response = client.post(
         "/api/bugs/analyze",
         data={"title": "Bug", "description": "Details", "repo_path": str(repository)},
@@ -189,6 +337,7 @@ def test_upload_limit_and_cleanup(client, repository, monkeypatch):
 
 def test_provider_failure_has_no_internal_details(client, repository, mp4):
     client, stub = client
+    _commit_test_repository(repository)
     def fail(*args, **kwargs):
         raise ProviderError("LLM request failed")
     stub.generate = fail

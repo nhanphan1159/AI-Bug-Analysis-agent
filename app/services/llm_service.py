@@ -91,4 +91,9 @@ class LiteLLMService:
         try:
             return output_schema.model_validate_json(raw)
         except ValidationError as exc:
+            logger.warning(
+                "LLM response failed %s validation: %s",
+                output_schema.__name__,
+                exc.errors(include_url=False),
+            )
             raise ProviderError("LLM response did not match the required JSON schema") from exc

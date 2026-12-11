@@ -56,16 +56,21 @@ class TestingAgent:
         self.artifacts = FixArtifactStore(config.workspace_dir)
 
     def run(
-        self, bug_id: str, plan_id: str, worktree_path: Path | str
+        self,
+        bug_id: str,
+        plan_id: str,
+        worktree_path: Path | str,
+        require_plan_approval: bool = True,
     ) -> TestReport:
         plan = self._load_plan(bug_id, plan_id)
-        approval = self.approvals.get_plan_approval(plan)
-        if (
-            approval is None
-            or not approval.valid
-            or approval.decision != "approved"
-        ):
-            raise TestRunnerError("Testing requires an approved fix plan")
+        if require_plan_approval:
+            approval = self.approvals.get_plan_approval(plan)
+            if (
+                approval is None
+                or not approval.valid
+                or approval.decision != "approved"
+            ):
+                raise TestRunnerError("Testing requires an approved fix plan")
         try:
             change_path = self.artifacts.latest_report_path(
                 "code-changes", bug_id

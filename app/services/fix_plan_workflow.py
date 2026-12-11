@@ -70,17 +70,7 @@ class FixPlanWorkflowService:
                 "Business rules can only be recorded against the unchanged base worktree"
             )
         source = "test_fixture" if request.test_only else "human_input"
-        business_rule = BusinessRuleValidation(
-            status="verified",
-            required=True,
-            rule=request.rule.strip(),
-            source=source,
-            reviewer=request.reviewer.strip(),
-            test_only=request.test_only,
-            clarification_question=(
-                plan.business_rule_validation.clarification_question
-            ),
-        )
+        confirmed_at = datetime.now(timezone.utc)
         with self.artifacts.lock("fix-plans", bug_id):
             latest = FixPlan.model_validate(
                 self.artifacts.read_json(
@@ -98,12 +88,36 @@ class FixPlanWorkflowService:
                 ),
                 default=0,
             ) + 1
+            business_rule = BusinessRuleValidation(
+                status="verified",
+                required=True,
+                rule=request.rule.strip(),
+                source=source,
+                reviewer=request.reviewer.strip(),
+                confirmed_at=confirmed_at,
+                related_plan_version=version,
+                test_only=request.test_only,
+                clarification_question=(
+                    plan.business_rule_validation.clarification_question
+                ),
+            )
+            remaining_questions = [
+                q.model_dump(mode="json")
+                for q in plan.unresolved_questions
+                if not q.question_id.startswith("br-")
+            ]
+            updated_strategy = list(dict.fromkeys([
+                *plan.implementation_strategy,
+                f"Apply confirmed business rule: {request.rule.strip()}",
+            ]))
             revised = FixPlan.model_validate({
                 **plan.model_dump(mode="json"),
                 "plan_id": str(uuid4()),
                 "plan_version": version,
                 "status": "awaiting_human_review",
                 "business_rule_validation": business_rule.model_dump(mode="json"),
+                "unresolved_questions": remaining_questions,
+                "implementation_strategy": updated_strategy,
                 "uncertainties": list(dict.fromkeys([
                     *plan.uncertainties,
                     *(
@@ -112,7 +126,7 @@ class FixPlanWorkflowService:
                         else []
                     ),
                 ])),
-                "generated_at": datetime.now(timezone.utc),
+                "generated_at": confirmed_at,
             })
             if not revised.business_rule_validation.rule:
                 raise FixPlanWorkflowError("Business rule must not be blank")

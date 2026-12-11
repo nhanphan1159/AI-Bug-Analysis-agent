@@ -54,6 +54,11 @@ required unit/integration/regression check, cannot be reported as passed.
 ## API
 
 All routes are served by the FastAPI application and appear in `/docs`.
+`POST /api/bugs/analyze` runs analysis, creates an M1 worktree and generates an
+M2 proposal in one multipart request. Its response includes the report fields
+plus `bug_id`, `fix_plan` and `fix_plan_artifact_path`. This is proposal-only:
+it does not apply a code patch, and unresolved business rules remain
+`needs_input`.
 
 | Method and route | Purpose |
 |---|---|
