@@ -22,6 +22,10 @@ artifacts under `WORKSPACE_DIR`; no database or background queue is required.
 - **M5 — Human approval:** records plan or final decisions with reviewer,
   timestamp, plan version/hash, and (for final review) diff hash and test-run ID.
   Final approval does not merge or publish code.
+- **Approved code application:** applies a patch to the original repository only
+  after validating the matching final approval, passing test report, and exact
+  approved diff. It verifies the resulting files and rolls back on failure; it
+  does not create a commit, push, or pull request.
 
 ## Workflow and state transitions
 
@@ -32,13 +36,15 @@ Managed clean worktree
   -> awaiting_human_review --plan approval--> plan_approved
   -> M3 code modification
   -> M4 tests
-  -> awaiting_final_approval --final approval--> completed
+  -> awaiting_final_approval --final approval--> approved
+  -> POST /api/fixes/apply -> applying -> applied
 ```
 
 `needs_review` plans cannot be executed. Rejected plans stop the workflow.
 Missing required test commands, failing required checks, unexpected worktree
 changes, stale plans, or changed diffs block final approval. Each endpoint
 checks the state required for its action; invalid transitions return HTTP 409.
+Test-only workflows that are not applied end with `test_only_completed`.
 
 Business-rule input is recorded as `human_input`. A test fixture can be marked
 `test_only`; that flag and a warning are carried into every later artifact.
@@ -73,6 +79,8 @@ it does not apply a code patch, and unresolved business rules remain
 | `GET /api/fixes/{bug_id}/tests/latest` | Read the latest TestReport and execution details |
 | `GET /api/fixes/{bug_id}/approvals/latest` | Read the latest final approval, including validity |
 | `GET /api/fixes/approvals/{bug_id}/{plan_id}/history` | Read all decisions for a plan |
+| `POST /api/fixes/apply` | Apply an approved, tested patch to the original repository |
+| `GET /api/fixes/{bug_id}/apply/latest` | Read the latest apply result |
 | `GET /api/fixes/{bug_id}/workflow` | Read the derived workflow status |
 
 Plan clarification request:
@@ -117,6 +125,11 @@ The TestReport stores and validates the same hash:
 
 Final approval requires a matching TestReport with `overall_status: "passed"`.
 If source changes after approval, the approval endpoint reports it as invalid.
+Applying changes requires that valid final approval and the matching approved
+patch still exist. The apply request can include `plan_version`,
+`code_change_id`, `diff_sha256`, and `target_branch` to bind the request to the
+reviewed artifacts and intended branch. A successful apply changes files in the
+original repository without creating a commit.
 
 ## Configuration and persistence
 
@@ -132,8 +145,9 @@ If source changes after approval, the approval endpoint reports it as invalid.
 Plan versions are saved as
 `workspace/fix-plans/{bug_id}/plan-vNNN.json`. Patch files and code-change
 reports are saved under `code-changes/{bug_id}/`; test logs/reports under
-`tests/{bug_id}/`; approval history under `approvals/{bug_id}/`. Each write is
-atomic, and artifact paths reject traversal and symlinks.
+`tests/{bug_id}/`; approval history under `approvals/{bug_id}/`; apply results
+under `applies/{bug_id}/`. Each write is atomic, and artifact paths reject
+traversal and symlinks.
 
 ## Failure recovery
 

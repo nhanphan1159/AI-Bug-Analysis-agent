@@ -2,6 +2,7 @@ from app.agents.approval_agent import ApprovalAgent
 from app.config import Settings, settings
 from app.schemas.fix_plan import FixPlan
 from app.schemas.phase3 import (
+    ApplyCodeResult,
     CodeChangeReport,
     TestReport,
     WorkflowStatusResponse,
@@ -101,11 +102,36 @@ class Phase3WorkflowService:
                             )
                             if final_approval is not None and final_approval.valid:
                                 if final_approval.decision == "approved":
-                                    status = (
-                                        "test_only_completed"
-                                        if plan.business_rule_validation.test_only
-                                        else "completed"
-                                    )
+                                    apply_paths = self.artifacts.files("applies", bug_id)
+                                    matching_applies = [
+                                        ApplyCodeResult.model_validate(
+                                            self.artifacts.read_json(path)
+                                        )
+                                        for path in apply_paths
+                                    ]
+                                    matching_applies = [
+                                        item
+                                        for item in matching_applies
+                                        if item.code_change_id == change.code_change_id
+                                        and item.plan_id == plan.plan_id
+                                    ]
+                                    if matching_applies:
+                                        latest_apply = max(
+                                            matching_applies,
+                                            key=lambda item: (
+                                                item.applied_at.isoformat()
+                                                if item.applied_at
+                                                else "",
+                                                item.apply_id,
+                                            ),
+                                        )
+                                        status = latest_apply.apply_status
+                                        if latest_apply.error_details:
+                                            details.append(latest_apply.error_details)
+                                    elif plan.business_rule_validation.test_only:
+                                        status = "test_only_completed"
+                                    else:
+                                        status = "approved"
                                 elif final_approval.decision == "rejected":
                                     status = "rejected"
                                 else:

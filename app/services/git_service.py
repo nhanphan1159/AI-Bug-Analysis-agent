@@ -48,6 +48,7 @@ class GitService:
         path: Path | None,
         args: Sequence[str],
         allowed_returncodes: tuple[int, ...] = (0,),
+        input_text: str | None = None,
     ) -> subprocess.CompletedProcess[str]:
         command = [
             "git", "--no-pager", "-c", "core.fsmonitor=false",
@@ -66,6 +67,7 @@ class GitService:
             result = subprocess.run(
                 command,
                 check=False,
+                input=input_text,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -265,3 +267,49 @@ class GitService:
             args.append("--force")
         args.append(str(worktree_path))
         self._run(path, args)
+
+    def check_patch(
+        self, repo_path: Path | str, patch_text: str, *, reverse: bool = False
+    ) -> bool:
+        path = self.validate_repository(repo_path)
+        args = ["apply", "--check"]
+        if reverse:
+            args.append("--reverse")
+        args.append("-")
+        result = self._run(
+            path, args, allowed_returncodes=(0, 1), input_text=patch_text
+        )
+        return result.returncode == 0
+
+    def apply_patch(self, repo_path: Path | str, patch_text: str) -> None:
+        path = self.validate_repository(repo_path)
+        self._run(
+            path,
+            ("apply", "--whitespace=nowarn", "-"),
+            input_text=patch_text,
+        )
+
+    def restore_paths(
+        self, repo_path: Path | str, file_paths: Sequence[str]
+    ) -> None:
+        path = self.validate_repository(repo_path)
+        if not file_paths:
+            return
+        safe_args = ["checkout", "--", *[f":(literal){p}" for p in file_paths]]
+        self._run(path, safe_args)
+
+    def is_ancestor(
+        self,
+        repo_path: Path | str,
+        ancestor_ref: str,
+        descendant_ref: str = "HEAD",
+    ) -> bool:
+        path = self.validate_repository(repo_path)
+        ancestor = self.resolve_commit(path, ancestor_ref)
+        descendant = self.resolve_commit(path, descendant_ref)
+        result = self._run(
+            path,
+            ("merge-base", "--is-ancestor", ancestor, descendant),
+            allowed_returncodes=(0, 1),
+        )
+        return result.returncode == 0

@@ -54,6 +54,8 @@ class ApprovalAgent:
 
         diff_sha256: str | None = None
         test_run_id: str | None = None
+        code_change_id: str | None = None
+        source_branch: str | None = None
         if request.stage == "plan":
             action = {
                 "approved": "approve_plan",
@@ -68,6 +70,10 @@ class ApprovalAgent:
                 raise ApprovalError(
                     "Plan approval must not reference a code diff"
                 )
+            if request.code_change_id is not None:
+                raise ApprovalError(
+                    "Plan approval must not reference a code_change_id"
+                )
             if request.decision == "approved" and (
                 plan.status != "awaiting_human_review"
                 or plan.business_rule_validation.status != "verified"
@@ -77,8 +83,15 @@ class ApprovalAgent:
                 raise ApprovalError(
                     "Plan is not eligible for human approval"
                 )
+            try:
+                source_branch = self.worktrees.git.get_current_branch(
+                    plan.repository
+                )
+            except GitError:
+                source_branch = None
         else:
             change, test_report, diff_sha256 = self._load_final_review_state(plan)
+            code_change_id = change.code_change_id
             action = {
                 "approved": "approve_final",
                 "rejected": "reject_final",
@@ -90,6 +103,13 @@ class ApprovalAgent:
                 else "blocked"
             )
             test_run_id = test_report.test_run_id
+            if (
+                request.code_change_id is not None
+                and request.code_change_id != change.code_change_id
+            ):
+                raise ApprovalError(
+                    "Approval code_change_id does not match the current code change"
+                )
             if request.diff_sha256 != diff_sha256:
                 raise ApprovalError(
                     "Approval diff does not match the current code change"
@@ -109,6 +129,15 @@ class ApprovalAgent:
                 raise ApprovalError(
                     "Code change belongs to a different fix plan"
                 )
+            try:
+                metadata = self.worktrees.inspect_managed_worktree_by_path(
+                    plan.worktree_path, plan.bug_id
+                )
+                source_branch = metadata.get("source_branch") or (
+                    self.worktrees.git.get_current_branch(plan.repository)
+                )
+            except (GitError, WorktreeError):
+                source_branch = None
 
         plan_sha256 = self._plan_hash(plan)
         with self.artifacts.lock("approvals", request.bug_id):
@@ -132,6 +161,10 @@ class ApprovalAgent:
                 decision=request.decision,
                 reviewer=request.reviewer.strip(),
                 plan_sha256=plan_sha256,
+                code_change_id=code_change_id,
+                worktree_path=plan.worktree_path,
+                repository_path=plan.repository,
+                source_branch=source_branch,
                 diff_sha256=diff_sha256,
                 comments=request.comments,
                 test_run_id=test_run_id,
@@ -180,12 +213,26 @@ class ApprovalAgent:
         if record.plan_sha256 != self._plan_hash(plan):
             return record.model_copy(update={"valid": False})
         try:
-            _, test_report, current_diff_hash = self._load_final_review_state(plan)
+            change, test_report, current_diff_hash = self._load_final_review_state(plan)
         except (ApprovalError, ArtifactStoreError, GitError):
             return record.model_copy(update={"valid": False})
         if (
             current_diff_hash != record.diff_sha256
             or test_report.test_run_id != record.test_run_id
+            or (
+                record.code_change_id is not None
+                and record.code_change_id != change.code_change_id
+            )
+            or (
+                record.worktree_path is not None
+                and Path(record.worktree_path).resolve()
+                != Path(plan.worktree_path).resolve()
+            )
+            or (
+                record.repository_path is not None
+                and Path(record.repository_path).resolve()
+                != Path(plan.repository).resolve()
+            )
         ):
             return record.model_copy(update={"valid": False})
         return record
@@ -210,12 +257,16 @@ class ApprovalAgent:
             valid = record.plan_sha256 == self._plan_hash(plan)
             if record.stage == "final" and valid:
                 try:
-                    _, test_report, current_diff_hash = (
+                    change, test_report, current_diff_hash = (
                         self._load_final_review_state(plan)
                     )
                     valid = (
                         current_diff_hash == record.diff_sha256
                         and test_report.test_run_id == record.test_run_id
+                        and (
+                            record.code_change_id is None
+                            or record.code_change_id == change.code_change_id
+                        )
                     )
                 except (ApprovalError, ArtifactStoreError, GitError):
                     valid = False

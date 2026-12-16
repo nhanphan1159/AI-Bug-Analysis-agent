@@ -15,10 +15,14 @@ WorkflowStatus = Literal[
     "testing",
     "tested",
     "awaiting_final_approval",
+    "approved",
+    "applying",
+    "applied",
     "completed",
     "test_only_completed",
     "rejected",
     "blocked",
+    "failed",
 ]
 
 
@@ -124,6 +128,7 @@ class ApprovalDecisionRequest(StrictModel):
     stage: Literal["plan", "final"]
     decision: Literal["approved", "rejected", "changes_requested"]
     reviewer: str = Field(min_length=1, max_length=200)
+    code_change_id: str | None = Field(default=None, min_length=1, max_length=100)
     diff_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     comments: str = Field(default="", max_length=4000)
 
@@ -137,12 +142,49 @@ class ApprovalRecord(StrictModel):
     decision: Literal["approved", "rejected", "changes_requested"]
     reviewer: str
     plan_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    code_change_id: str | None = None
+    worktree_path: str | None = None
+    repository_path: str | None = None
+    source_branch: str | None = None
     diff_sha256: str | None = None
     comments: str
     test_run_id: str | None = None
     test_only: bool = False
     valid: bool = True
     generated_at: datetime
+
+
+ApplyStatus = Literal["applying", "applied", "failed"]
+
+
+class ApplyCodeRequest(StrictModel):
+    bug_id: str = Field(
+        min_length=1,
+        max_length=100,
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$",
+    )
+    plan_id: str = Field(min_length=1, max_length=100)
+    plan_version: int | None = Field(default=None, ge=1)
+    code_change_id: str | None = Field(default=None, min_length=1, max_length=100)
+    diff_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    target_branch: str | None = Field(default=None, min_length=1, max_length=255)
+
+
+class ApplyCodeResult(StrictModel):
+    apply_id: str
+    bug_id: str
+    approval_id: str | None = None
+    code_change_id: str
+    plan_id: str
+    plan_version: int = Field(ge=1)
+    apply_status: ApplyStatus
+    repository: str
+    source_branch: str | None = None
+    worktree_path: str
+    changed_files: list[str] = Field(default_factory=list)
+    diff_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    applied_at: datetime | None = None
+    error_details: str | None = None
 
 
 class WorkflowStatusResponse(StrictModel):
