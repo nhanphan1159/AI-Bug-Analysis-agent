@@ -110,6 +110,7 @@ class WorktreeService:
         bug_id: str,
         branch_name: str,
         base_commit: str,
+        source_branch: str | None = None,
     ) -> None:
         directory = self.worktree_root / ".metadata"
         temporary_path: str | None = None
@@ -122,6 +123,7 @@ class WorktreeService:
                 "bug_id": bug_id,
                 "branch_name": branch_name,
                 "base_commit": base_commit,
+                "source_branch": source_branch or "",
             }
             with tempfile.NamedTemporaryFile(
                 mode="w", encoding="utf-8", dir=directory, prefix=".manifest-",
@@ -208,6 +210,7 @@ class WorktreeService:
             if self._matching_worktree(repo_root, worktree_path):
                 raise WorktreeConflictError("Worktree path is already registered")
 
+            source_branch = self.git.get_current_branch(repo_root)
             try:
                 self.git.add_worktree(repo_root, worktree_path, branch, base_commit)
                 created_worktree = self._matching_worktree(repo_root, worktree_path)
@@ -220,7 +223,12 @@ class WorktreeService:
                         "Created worktree failed verification"
                     )
                 self._write_manifest(
-                    worktree_path, repo_root, bug_id, branch, base_commit
+                    worktree_path,
+                    repo_root,
+                    bug_id,
+                    branch,
+                    base_commit,
+                    source_branch=source_branch,
                 )
             except (GitCommandError, GitUnavailableError, WorktreeOperationError) as exc:
                 self._rollback_created_worktree(

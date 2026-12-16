@@ -253,12 +253,17 @@ POST /api/fixes/approvals                 # stage=final
 GET  /api/fixes/{bug_id}/approvals/latest
 GET  /api/fixes/approvals/{bug_id}/{plan_id}/history
 GET  /api/fixes/{bug_id}/workflow
+POST /api/fixes/apply
+GET  /api/fixes/{bug_id}/apply/latest
 ```
 
 Final approval references the exact plan version, code diff hash and test-run
 ID. Approval history is preserved as atomic JSON artifacts; a changed plan,
 diff or test run makes prior approval invalid. Approval itself never publishes
 code; M10 separately verifies the approval before creating a pull request.
+The apply endpoint requires a matching final approval and passing tests, then
+applies and verifies the approved patch in the original repository without
+creating a commit or publishing it.
 
 See [Phase 3 implementation](docs/PHASE_3_IMPLEMENTATION.md) and
 [Phase 3 testing](docs/PHASE_3_TESTING.md) for request examples, transitions,

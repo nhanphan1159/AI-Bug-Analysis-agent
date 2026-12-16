@@ -14,6 +14,8 @@ from app.agents.testing_agent import TestRunnerError, TestingAgent
 from app.config import settings
 from app.errors import ProviderError
 from app.schemas.phase3 import (
+    ApplyCodeRequest,
+    ApplyCodeResult,
     ApprovalDecisionRequest,
     ApprovalRecord,
     CodeChangeReport,
@@ -21,6 +23,17 @@ from app.schemas.phase3 import (
     TestReport,
     TestRunRequest,
     WorkflowStatusResponse,
+)
+from app.services.apply_code_service import (
+    ApplyAlreadyAppliedError,
+    ApplyApprovalError,
+    ApplyApprovalMissingError,
+    ApplyCodeService,
+    ApplyDiffIntegrityError,
+    ApplyGitConflictError,
+    ApplyOperationError,
+    ApplyRepositoryMissingError,
+    ApplyWorktreeMissingError,
 )
 from app.services.fix_artifact_store import ArtifactStoreError
 from app.services.git_service import GitError, GitUnavailableError
@@ -50,6 +63,10 @@ def get_approval_agent() -> ApprovalAgent:
 
 def get_workflow_service() -> Phase3WorkflowService:
     return Phase3WorkflowService(settings)
+
+
+def get_apply_code_service() -> ApplyCodeService:
+    return ApplyCodeService(settings)
 
 
 @router.post("/code-modifications", response_model=CodeChangeReport)
@@ -231,3 +248,47 @@ async def get_workflow_status(
     except ValidationError as exc:
         logger.error("Phase 3 workflow artifacts failed schema validation")
         raise HTTPException(status_code=500, detail="Phase 3 artifact is invalid") from exc
+
+
+@router.post("/apply", response_model=ApplyCodeResult)
+async def apply_approved_changes(
+    request: ApplyCodeRequest,
+    service: Annotated[ApplyCodeService, Depends(get_apply_code_service)],
+) -> ApplyCodeResult:
+    try:
+        return await run_in_threadpool(service.apply, request)
+    except (
+        ApplyApprovalMissingError,
+        ApplyWorktreeMissingError,
+        ApplyRepositoryMissingError,
+    ) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (
+        ApplyApprovalError,
+        ApplyDiffIntegrityError,
+        ApplyGitConflictError,
+        ApplyAlreadyAppliedError,
+        InvalidWorkflowTransition,
+    ) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except GitUnavailableError as exc:
+        logger.error("Git is unavailable for apply")
+        raise HTTPException(status_code=503, detail="Git is unavailable") from exc
+    except (ApplyOperationError, ArtifactStoreError, GitError, ValidationError) as exc:
+        logger.error("Apply operation failed (%s)", type(exc).__name__)
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@router.get("/{bug_id}/apply/latest", response_model=ApplyCodeResult)
+async def get_latest_apply_result(
+    bug_id: str,
+    service: Annotated[ApplyCodeService, Depends(get_apply_code_service)],
+) -> ApplyCodeResult:
+    try:
+        result = await run_in_threadpool(service.get_latest_apply, bug_id)
+    except (ArtifactStoreError, ValidationError) as exc:
+        logger.error("Latest apply result is invalid")
+        raise HTTPException(status_code=500, detail="Apply result is unavailable") from exc
+    if result is None:
+        raise HTTPException(status_code=404, detail="No apply record exists for this bug")
+    return result
