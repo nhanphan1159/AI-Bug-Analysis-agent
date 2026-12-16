@@ -132,26 +132,36 @@ class TestingAgent:
         )
         executions: list[TestExecution] = []
         logs: list[str] = []
-        for category in ("build", "unit", "integration", "regression", "lint"):
-            command = commands.get(category)
-            if command is None:
-                status: CheckStatus = "not_run"
-                reason = notes.get(category, "No configured command was found")
-                execution = TestExecution(
-                    category=category,
-                    command=[],
-                    status=status,
-                    duration_seconds=0,
-                    reason=reason,
+        linked_node_modules = self._link_node_modules(
+            Path(metadata["repository"]), worktree
+        )
+        try:
+            for category in ("build", "unit", "integration", "regression", "lint"):
+                command = commands.get(category)
+                if command is None:
+                    status: CheckStatus = "not_run"
+                    reason = notes.get(category, "No configured command was found")
+                    execution = TestExecution(
+                        category=category,
+                        command=[],
+                        status=status,
+                        duration_seconds=0,
+                        reason=reason,
+                    )
+                else:
+                    execution = self._execute(category, command, worktree)
+                executions.append(execution)
+                logs.append(
+                    f"[{category}] {execution.status}: "
+                    f"{execution.reason or ' '.join(execution.command)}\n"
+                    f"{execution.output_excerpt}"
                 )
-            else:
-                execution = self._execute(category, command, worktree)
-            executions.append(execution)
-            logs.append(
-                f"[{category}] {execution.status}: "
-                f"{execution.reason or ' '.join(execution.command)}\n"
-                f"{execution.output_excerpt}"
-            )
+        finally:
+            if linked_node_modules is not None and linked_node_modules.is_symlink():
+                try:
+                    linked_node_modules.unlink()
+                except OSError:
+                    logger.warning("Could not remove temporary node_modules symlink")
 
         diff_after_tests = self.worktrees.git.get_diff(worktree)
         status_after_tests = self.worktrees.git.get_worktree_status(
@@ -498,6 +508,19 @@ class TestingAgent:
             output_excerpt=self._redact(text),
             reason=reason,
         )
+
+    @staticmethod
+    def _link_node_modules(repository: Path, worktree: Path) -> Path | None:
+        """Temporarily expose repository node_modules in an isolated worktree."""
+        source = repository / "node_modules"
+        target = worktree / "node_modules"
+        if not source.is_dir() or target.exists() or target.is_symlink():
+            return None
+        try:
+            target.symlink_to(source, target_is_directory=True)
+        except OSError:
+            return None
+        return target
 
     @staticmethod
     def _redact(value: str) -> str:

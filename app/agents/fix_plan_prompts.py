@@ -30,6 +30,13 @@ def build_fix_plan_prompt(
         "record the missing formula in uncertainties and unresolved_questions. Otherwise, "
         "if the code-level root cause itself is not supported with high confidence, leave "
         "speculative file changes empty and state what evidence or decisions are needed. "
+        "The report's business_rule is explicit user-provided requirement evidence. "
+        "When it sufficiently defines the required calculation, set "
+        "business_rule_validation.status to 'verified' and copy the exact rule into "
+        "business_rule_validation.rule. Do not retain questions or uncertainties "
+        "already answered by that rule. If it is absent, unrelated, incomplete or "
+        "conflicting, use 'needs_input' and retain the specific missing requirements. "
+        "Keep all other genuinely unresolved questions blocking regardless of rule presence. "
         "The plan is for human review and is not approval to implement.\n"
         + json.dumps({
             "bug_id": bug_id,

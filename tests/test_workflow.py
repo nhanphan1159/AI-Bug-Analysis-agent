@@ -132,6 +132,7 @@ def _stub_proposal_planner(tmp_path):
             self.worktrees = Worktrees()
 
         def create_fix_plan(self, bug_id, worktree_path, report):
+            self.report = report
             plan = FixPlan.model_validate({
                 "root_cause_verification": {
                     "status": "supported",
@@ -258,6 +259,34 @@ def test_local_source_folder_without_git_workflow(client, tmp_path, mp4):
     assert response.status_code == 400, response.text
     assert "Git repository" in response.json()["detail"]
     assert len(stub.calls) == 0
+
+
+def test_business_rule_reaches_analysis_prompt_report_and_planner(client, repository, mp4):
+    client, stub = client
+    planner = _stub_proposal_planner(repository.parent)
+    app.dependency_overrides[bug_routes.get_fix_planning_agent] = lambda: planner
+    rule = "Premium equals 10% of amount.\npremium = Number(amount) * 0.1"
+    response = client.post(
+        "/api/bugs/analyze",
+        data={
+            "title": "Premium is stale",
+            "description": "Premium does not update.",
+            "repo_path": str(repository),
+            "business_rule": rule,
+        },
+        files={"video": ("recording.mp4", mp4.read_bytes(), "video/mp4")},
+    )
+    assert response.status_code == 200, response.text
+    context = json.loads(stub.calls[1][0].split("\n", 1)[1])
+    assert context["business_rule"] == rule
+    assert "Keep unrelated, incomplete or conflicting requirements" in stub.calls[1][0]
+    # StubLLM omits the field: the backend must still preserve the original input.
+    assert response.json()["business_rule"] == rule
+    assert planner.report.business_rule == rule
+    assert BugAnalysisReport.model_validate_json(
+        planner.report.model_dump_json()
+    ).business_rule == rule
+    assert response.json()["fix_plan"]["status"] == "needs_input"
 
 
 def test_v2_analysis_adds_bounded_repository_intelligence(client, repository, mp4):

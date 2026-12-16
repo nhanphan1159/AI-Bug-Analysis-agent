@@ -12,11 +12,13 @@ from app.config import Settings
 from app.errors import ProviderError
 from app.schemas.bug_report import BugAnalysisReport
 from app.schemas.code_intelligence import BugAnalysisReportV2
-from app.schemas.fix_plan import FixPlanContent, RootCauseReportSnapshot
+from app.schemas.fix_plan import FixPlan, FixPlanContent, RootCauseReportSnapshot
 from app.schemas.phase3 import BusinessRuleInputRequest
 from app.main import app
 from app.services.fix_artifact_store import FixArtifactStore
 from app.services.fix_plan_workflow import FixPlanWorkflowService
+from app.services.execution_gate import authorize_m3_execution
+from app.agents.approval_agent import ApprovalAgent
 from app.services.worktree_service import WorktreeService
 
 
@@ -133,11 +135,13 @@ class StubPlanningLLM:
         invalid_code=False,
         root_cause_status="supported",
         confidence_level="high",
+        business_rule=None,
     ):
         self.prompts = []
         self.invalid_code = invalid_code
         self.root_cause_status = root_cause_status
         self.confidence_level = confidence_level
+        self.business_rule = business_rule
 
     def generate(self, prompt, output_schema, frames):
         assert output_schema is FixPlanContent
@@ -201,6 +205,18 @@ class StubPlanningLLM:
             "complexity_rationale": "The observed behavior is localized to one component.",
             "uncertainties": ["The premium formula requires product confirmation."],
             "analysis_limitations": [],
+            **(
+                {
+                    "business_rule_validation": {
+                        "status": "verified",
+                        "rule": self.business_rule,
+                        "required": True,
+                    },
+                    "unresolved_questions": [],
+                }
+                if self.business_rule is not None
+                else {}
+            ),
         })
 
 
@@ -262,9 +278,15 @@ def test_fix_planning_rejects_model_evidence_not_in_worktree(planning_context):
 
 def test_fix_planning_marks_uncertain_cause_needs_review(planning_context):
     _, worktree, report, manager, config = planning_context
+    report.business_rule = "premium = Number(amount) * 0.1"
+    report.unresolved_questions = []
     plan, _ = FixPlanningAgent(
         config,
-        StubPlanningLLM(root_cause_status="unverified", confidence_level="low"),
+        StubPlanningLLM(
+            root_cause_status="unverified",
+            confidence_level="low",
+            business_rule=report.business_rule,
+        ),
         manager,
     ).create_fix_plan("insurance-premium", worktree, report)
 
@@ -360,6 +382,96 @@ def test_human_business_rule_creates_approved_input_version(planning_context):
     assert revised.business_rule_validation.source == "test_fixture"
     assert "not an official requirement" in revised.uncertainties[-1]
     assert (worktree / "App.jsx").read_text(encoding="utf-8") == SOURCE
+
+
+@pytest.mark.parametrize(
+    "rule,extra_question,expected_status",
+    [
+        ("premium = Number(amount) * 0.1", False, "awaiting_human_review"),
+        (None, False, "needs_input"),
+        ("Shipping is free.", False, "needs_input"),
+        ("Premium depends on amount.", False, "needs_input"),
+        ("premium = Number(amount) * 0.1", True, "needs_review"),
+    ],
+)
+def test_supplied_rule_is_assessed_before_blocking_gate(
+    planning_context, rule, extra_question, expected_status,
+):
+    _, worktree, report, manager, config = planning_context
+    report.business_rule = rule
+    sufficient = rule == "premium = Number(amount) * 0.1"
+
+    class RuleAwareLLM(StubPlanningLLM):
+        def generate(self, prompt, output_schema, frames):
+            draft = super().generate(prompt, output_schema, frames)
+            payload = json.loads(prompt.split("\n", 1)[1])
+            assert payload["root_cause_report"]["business_rule"] == rule
+            assert "Keep all other genuinely unresolved questions blocking" in prompt
+            content = draft.model_dump(mode="json")
+            content["unresolved_questions"] = []
+            if sufficient:
+                content["business_rule_validation"] = {
+                    "status": "verified", "rule": rule, "required": True,
+                }
+                content["uncertainties"] = []
+                content["root_cause_verification"]["uncertainties"] = []
+            else:
+                content["unresolved_questions"].append(
+                    "What approved business rule calculates premium?"
+                )
+            if extra_question:
+                content["unresolved_questions"].append(
+                    "Which rounding policy applies to fractional cents?"
+                )
+            return output_schema.model_validate(content)
+
+    agent = FixPlanningAgent(config, RuleAwareLLM(), manager)
+    plan, path = agent.create_fix_plan("insurance-premium", worktree, report)
+    assert plan.status == expected_status
+    assert bool(plan.unresolved_questions) is (not sufficient or extra_question)
+    if sufficient:
+        assert plan.business_rule_validation.rule == rule
+        assert plan.business_rule_validation.related_plan_version == plan.plan_version
+    else:
+        assert plan.business_rule_validation.status == "needs_input"
+        assert any(q.blocking for q in plan.unresolved_questions)
+    persisted = FixPlan.model_validate(agent.artifacts.read_json(path))
+    assert persisted.business_rule_validation == plan.business_rule_validation
+    auth, _, _ = authorize_m3_execution(
+        bug_id=plan.bug_id, plan_id=plan.plan_id, worktree_path=worktree,
+        artifacts=agent.artifacts, worktrees=manager, git=manager.git,
+        approvals=ApprovalAgent(config, manager), require_plan_approval=False,
+    )
+    assert auth.authorized is (sufficient and not extra_question)
+    if not sufficient or extra_question:
+        assert any("no_blocking_questions" in c for c in auth.failed_checks)
+
+
+def test_business_rule_confirmation_preserves_other_question_ids(planning_context):
+    _, worktree, report, manager, config = planning_context
+    agent = FixPlanningAgent(config, StubPlanningLLM(), manager)
+    initial, path = agent.create_fix_plan("insurance-premium", worktree, report)
+    clarification = initial.business_rule_validation.clarification_question
+    payload = initial.model_dump(mode="json")
+    payload["unresolved_questions"] = [
+        {
+            "question_id": "q-premium",
+            "question": clarification,
+            "reason": "Formula needed.",
+        },
+        {
+            "question_id": "br-rounding",
+            "question": "Which rounding policy applies?",
+            "reason": "Fractional cents are unspecified.",
+        },
+    ]
+    agent.artifacts.write_json("fix-plans", initial.bug_id, path.name, payload)
+    revised = FixPlanWorkflowService(config, manager).provide_business_rule(
+        initial.bug_id, initial.plan_id,
+        BusinessRuleInputRequest(rule="premium = amount * 0.1", reviewer="reviewer"),
+    )
+    assert [q.question_id for q in revised.unresolved_questions] == ["br-rounding"]
+    assert revised.unresolved_questions[0].blocking
 
 
 def test_fix_planning_adapts_the_supplied_root_cause_snapshot(planning_context):

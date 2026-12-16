@@ -1,0 +1,16 @@
+{
+  "approval_id": "a5d38687-8d65-424a-b52f-28259a3dd3bc",
+  "bug_id": "insurance-premium-not-updated-629158f4",
+  "plan_id": "9a0028bb-828e-4ce4-8da4-14a81a6c6745",
+  "plan_version": 1,
+  "stage": "final",
+  "decision": "approved",
+  "reviewer": "human-reviewer",
+  "plan_sha256": "a76c604d3d199dfdeac06180515c1264805f0db17faaea1821fb093bffbd2161",
+  "diff_sha256": "440b3825bf1eb5eee8f225bd7a6ea1d4ed02825309ebcad071606cd5aef1d7a3",
+  "comments": "LGTM. Reviewed code changes and test results. Build passed, unit tests passed, lint passed. Approving final code changes.",
+  "test_run_id": "690cfb36-52ca-44be-abf8-cb55f5288b25",
+  "test_only": false,
+  "valid": true,
+  "generated_at": "2026-12-14T04:22:15.446026Z"
+}

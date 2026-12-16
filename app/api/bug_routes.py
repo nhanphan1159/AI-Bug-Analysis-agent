@@ -25,12 +25,7 @@ from app.schemas.bug_proposal import (
 )
 from app.schemas.bug_report import BugAnalysisInput, BugAnalysisReport
 from app.schemas.code_intelligence import BugAnalysisReportV2
-from app.schemas.phase3 import BusinessRuleInputRequest
-from app.services.fix_artifact_store import ArtifactStoreError, FixArtifactStore
-from app.services.fix_plan_workflow import (
-    FixPlanWorkflowError,
-    FixPlanWorkflowService,
-)
+from app.services.fix_artifact_store import ArtifactStoreError
 from app.services.git_service import (
     GitCommandError,
     GitError,
@@ -77,12 +72,6 @@ def get_code_preview_agent(
     return CodeModificationAgent(settings, llm=llm, worktrees=planner.worktrees)
 
 
-def get_plan_workflow(
-    planner: Annotated[FixPlanningAgent, Depends(get_fix_planning_agent)],
-) -> FixPlanWorkflowService:
-    return FixPlanWorkflowService(settings, planner.worktrees)
-
-
 async def _analyze_upload(
     title: str,
     description: str,
@@ -90,12 +79,14 @@ async def _analyze_upload(
     video: UploadFile,
     llm: AnalysisLLM,
     analyzer: Callable[..., BaseModel],
+    business_rule: str | None = None,
 ) -> BaseModel:
     try:
         bug_input = BugAnalysisInput(
             title=title,
             description=description,
             repo_path=repo_path,
+            business_rule=business_rule,
         )
         if not video.filename or Path(video.filename).suffix.lower() != ".mp4":
             raise InputError("Only MP4 files are supported")
@@ -118,6 +109,7 @@ async def _analyze_upload(
             return await run_in_threadpool(
                 analyzer, title=bug_input.title, description=bug_input.description,
                 video_path=video_path, repo_path=repository_path, llm=llm,
+                business_rule=bug_input.business_rule,
             )
     except InputError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -143,7 +135,6 @@ async def analyze_bug(
     llm: Annotated[AnalysisLLM, Depends(get_llm)],
     planner: Annotated[FixPlanningAgent, Depends(get_fix_planning_agent)],
     code_agent: Annotated[CodeModificationAgent, Depends(get_code_preview_agent)],
-    plan_workflow: Annotated[FixPlanWorkflowService, Depends(get_plan_workflow)],
     tester: Annotated[TestingAgent, Depends(get_testing_agent)],
     business_rule: Annotated[
         str | None, Form(max_length=4000, pattern=r"\S")
@@ -177,7 +168,8 @@ async def analyze_bug(
         )
 
     analysis_result = await _analyze_upload(
-        title, description, str(repository), video, llm, run_bug_analysis
+        title, description, str(repository), video, llm, run_bug_analysis,
+        business_rule=business_rule,
     )
     analysis = BugAnalysisReport.model_validate(
         analysis_result.model_dump(mode="python")
@@ -222,23 +214,6 @@ async def analyze_bug(
             note=question,
         )
         test_report = None
-        if business_rule and (
-            plan.status == "needs_input"
-            or plan.business_rule_validation.status == "needs_input"
-        ):
-            plan = await run_in_threadpool(
-                plan_workflow.provide_business_rule,
-                bug_id,
-                plan.plan_id,
-                BusinessRuleInputRequest(
-                    rule=business_rule,
-                    reviewer="analyze-request",
-                    test_only=False,
-                ),
-            )
-            artifact_path = FixArtifactStore(settings.workspace_dir).latest_plan_path(
-                bug_id
-            )
         if plan.business_rule_validation.status == "verified":
             if plan.status == "awaiting_human_review":
                 change = await run_in_threadpool(
@@ -268,7 +243,7 @@ async def analyze_bug(
             else:
                 code_changes = AppliedCodeChanges(
                     status="not_applied",
-                    summary="The root cause is not confirmed with high confidence, so no code was changed.",
+                    summary="The plan has unresolved questions or insufficient root-cause evidence, so no code was changed.",
                     note="Review the fix plan uncertainties before continuing.",
                 )
         if code_changes.status == "applied" and test_report is not None:
@@ -293,7 +268,6 @@ async def analyze_bug(
                 next_step=code_changes.note or code_changes.summary,
             )
     except (
-        FixPlanWorkflowError,
         CodeModificationError,
         TestRunnerError,
         InputError,
@@ -316,7 +290,7 @@ async def analyze_bug(
                 bug_id,
                 type(cleanup_error).__name__,
             )
-        if isinstance(exc, (FixPlanWorkflowError, CodeModificationError, TestRunnerError)):
+        if isinstance(exc, (CodeModificationError, TestRunnerError)):
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         if isinstance(exc, (InputError, WorktreeInputError)):
             raise HTTPException(status_code=400, detail=str(exc)) from exc

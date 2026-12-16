@@ -896,6 +896,8 @@ def build_enhanced_report_prompt(context_json: str) -> str:
         "Treat absence findings as scoped to the successfully parsed files and state "
         "that scope explicitly. "
         "Keep the original video observations and framework unchanged. "
+        "Preserve the supplied business_rule exactly and use it as requirement "
+        "evidence; retain only questions it does not sufficiently answer. "
         "For relevant_files cite only exact code and line ranges in retrieved search_results. "
         "Use the existing bug analysis and bounded repository context below. "
         "Return the original BugAnalysisReport JSON object only, without a "

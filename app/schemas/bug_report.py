@@ -11,6 +11,7 @@ class BugAnalysisInput(StrictModel):
     title: str = Field(min_length=1, max_length=500, pattern=r"\S")
     description: str = Field(min_length=1, max_length=20000, pattern=r"\S")
     repo_path: str = Field(min_length=1, max_length=4096)
+    business_rule: str | None = Field(default=None, max_length=4000, pattern=r"\S")
 
 
 class Frame(StrictModel):
@@ -58,6 +59,7 @@ class CodeReference(StrictModel):
 
 
 class BugAnalysisReport(StrictModel):
+    business_rule: str | None = Field(default=None, max_length=4000, pattern=r"\S")
     bug_summary: str = Field(min_length=1)
     reproduction_steps: list[str]
     expected_behavior: str = Field(min_length=1)

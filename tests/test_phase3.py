@@ -1,4 +1,5 @@
 import hashlib
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -656,8 +657,12 @@ def test_modification_restores_file_when_atomic_replace_fails(
         context["config"], ModificationLLM(), context["worktrees"]
     )
 
-    def fail_replace(*_args):
-        raise OSError("simulated disk failure")
+    real_replace = os.replace
+
+    def fail_replace(src, dst, *args, **kwargs):
+        if Path(dst).is_relative_to(context["worktree"]):
+            raise OSError("simulated disk failure")
+        return real_replace(src, dst, *args, **kwargs)
 
     monkeypatch.setattr("app.agents.code_modification_agent.os.replace", fail_replace)
     with pytest.raises(CodeModificationError, match="restored"):
@@ -1109,3 +1114,48 @@ def test_phase3_api_completes_human_gated_workflow(phase3_context):
             phase3_routes.get_workflow_service,
         ):
             app.dependency_overrides.pop(dependency, None)
+
+
+def test_testing_agent_links_repository_node_modules_during_run(
+    phase3_context, monkeypatch
+):
+    context = phase3_context
+    repo_node_modules = context["repository"] / "node_modules" / ".bin"
+    repo_node_modules.mkdir(parents=True)
+    (repo_node_modules / "tool").write_text("ok", encoding="utf-8")
+    (context["repository"] / ".gitignore").write_text(
+        "node_modules\n", encoding="utf-8"
+    )
+    _git(context["repository"], "add", ".gitignore")
+    _git(context["repository"], "commit", "-m", "ignore node_modules")
+    # Re-create worktree from the commit that includes .gitignore? Actually
+    # TestingAgent removes the symlink before checking git status, so even
+    # without .gitignore in worktree it stays clean.
+    plan = _reviewed_plan(context)
+    CodeModificationAgent(
+        context["config"], ModificationLLM(), context["worktrees"]
+    ).modify("insurance-premium", plan.plan_id, context["worktree"])
+
+    agent = Phase3TestingAgent(context["config"], context["worktrees"])
+    saw_symlink = []
+
+    def fake_detect(_worktree, _plan):
+        return {"unit": ["echo", "ok"]}, {"unit"}, {}
+
+    def fake_execute(category, command, worktree):
+        saw_symlink.append((worktree / "node_modules").is_symlink())
+        return Phase3TestExecution(
+            category=category,
+            command=command,
+            status="passed",
+            exit_code=0,
+            duration_seconds=0.01,
+        )
+
+    monkeypatch.setattr(agent, "_detect_commands", fake_detect)
+    monkeypatch.setattr(agent, "_execute", fake_execute)
+
+    report = agent.run("insurance-premium", plan.plan_id, context["worktree"])
+    assert saw_symlink == [True]
+    assert not (context["worktree"] / "node_modules").exists()
+    assert report.overall_status == "passed"
