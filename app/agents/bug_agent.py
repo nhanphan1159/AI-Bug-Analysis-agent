@@ -40,6 +40,7 @@ def validate_code_references(report: BugAnalysisReport, repository: RepositoryCo
 def run_bug_analysis(
     title: str, description: str, video_path: Path, repo_path: Path,
     llm: AnalysisLLM | None = None, config: Settings = settings,
+    business_rule: str | None = None,
 ) -> BugAnalysisReport:
     repo_path = validate_source_folder(repo_path)
     service = llm if llm is not None else LiteLLMService(config)
@@ -54,8 +55,10 @@ def run_bug_analysis(
         config.max_scan_files, config.max_file_bytes,
     )
     report = service.generate(
-        build_bug_prompt(title, description, repository, video), BugAnalysisReport, [],
+        build_bug_prompt(title, description, repository, video, business_rule),
+        BugAnalysisReport, [],
     )
+    report.business_rule = business_rule
     validate_code_references(report, repository)
     if report.video_observations != video.observations:
         raise ProviderError("LLM changed the supplied video observations")
@@ -68,9 +71,11 @@ def run_bug_analysis(
 def run_bug_analysis_v2(
     title: str, description: str, video_path: Path, repo_path: Path,
     llm: AnalysisLLM | None = None, config: Settings = settings,
+    business_rule: str | None = None,
 ) -> BugAnalysisReportV2:
     report = run_bug_analysis(
         title, description, video_path, repo_path, llm=llm, config=config,
+        business_rule=business_rule,
     )
     return enrich_bug_analysis_report(
         report, title, description, repo_path, llm=llm, config=config
@@ -115,6 +120,7 @@ def enrich_bug_analysis_report(
         validate_code_references(enhanced, built.source_context)
         if enhanced.video_observations != report.video_observations:
             raise ProviderError("Enhanced report changed the supplied video observations")
+        enhanced.business_rule = report.business_rule
         enhanced.analysis_limitations = list(dict.fromkeys([
             *enhanced.analysis_limitations, *analysis.limitations,
         ]))

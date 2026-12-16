@@ -143,12 +143,13 @@ class FixPlanningAgent:
             and draft.evidence
             and draft.files_to_modify
         )
+        has_blocking_questions = any(q.blocking for q in draft.unresolved_questions)
         business_rule = self._business_rule_from_report(report, draft)
         status = (
             "needs_input"
             if business_rule.status != "verified"
             else "needs_review"
-            if not root_cause_supported
+            if not root_cause_supported or has_blocking_questions
             else "awaiting_human_review"
         )
         plan = FixPlan.model_validate({
@@ -295,6 +296,8 @@ class FixPlanningAgent:
                 default=0,
             ) + 1
             plan = plan.model_copy(update={"plan_version": version})
+            if plan.business_rule_validation.status == "verified":
+                plan.business_rule_validation.related_plan_version = version
             path = self.artifacts.write_json(
                 "fix-plans",
                 plan.bug_id,
@@ -308,6 +311,20 @@ class FixPlanningAgent:
         report: RootCauseReportInput,
         draft: FixPlanContent,
     ) -> BusinessRuleValidation:
+        supplied_rule = getattr(report, "business_rule", None)
+        if (
+            supplied_rule
+            and draft.business_rule_validation.status in {"verified", "confirmed"}
+            and draft.business_rule_validation.rule == supplied_rule
+        ):
+            return BusinessRuleValidation(
+                status="verified",
+                required=True,
+                rule=supplied_rule,
+                source="human_input",
+                reviewer="analyze-request",
+                confirmed_at=datetime.now(timezone.utc),
+            )
         supplied_questions = getattr(report, "unresolved_questions", [])
         uncertainties = [
             *supplied_questions,

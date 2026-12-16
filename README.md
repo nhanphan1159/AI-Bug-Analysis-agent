@@ -73,9 +73,19 @@ The response retains the `BugAnalysisReport` fields at the top level and adds
 `bug_id`, `fix_plan` and `fix_plan_artifact_path`. The plan includes proposed
 files and changes, evidence, tests, uncertainties and a status. This endpoint
 requires a clean Git repository because it creates a managed worktree. It
-proposes changes only; it does not apply a patch. If the premium formula is
+does not apply a patch without a sufficiently defined business rule. If the
+premium formula is
 unknown, the plan is returned with `status: "needs_input"` rather than inventing
 a formula. Confidence is a model estimate, not a calibrated probability.
+
+Supply an optional `business_rule` multipart field (up to 4000 characters), for
+example `-F 'business_rule=premium = Number(amount) * 0.1'`. The exact supplied
+rule is retained in the analysis report and passed to fix planning before
+questions are generated. Only sufficiently defined requirements are treated as
+verified; unrelated, incomplete or conflicting rules leave clarification blocking.
+Other unresolved requirements still prevent code modification. A verified rule
+and an evidence-supported plan without blocking questions allow this endpoint to
+apply changes and run tests in the isolated worktree, pending final human review.
 
 ## Phase 2: repository intelligence
 
@@ -107,7 +117,8 @@ The v2 response extends `BugAnalysisReport` with `repository_intelligence`:
 
 State-flow and component relationships are static findings, not runtime proof.
 Absence findings are scoped to successfully parsed relevant files; sampled video
-frames do not prove an exact click. The Phase 1 endpoint and schema are unchanged.
+frames do not prove an exact click. Reports retain the optional `business_rule`
+field alongside the existing Phase 1 fields.
 
 The scanner reads only bounded JS/JSX/TS/TSX/Vue files plus selected config
 files; it skips hidden, generated, vendor, binary and oversized inputs. Git

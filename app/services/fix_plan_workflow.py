@@ -104,7 +104,7 @@ class FixPlanWorkflowService:
             remaining_questions = [
                 q.model_dump(mode="json")
                 for q in plan.unresolved_questions
-                if not q.question_id.startswith("br-")
+                if q.question != plan.business_rule_validation.clarification_question
             ]
             updated_strategy = list(dict.fromkeys([
                 *plan.implementation_strategy,

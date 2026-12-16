@@ -211,6 +211,7 @@ def test_backlog_analysis_input_is_idempotent_through_api(tmp_path):
             "- [date unknown] Reporter: Expected a refreshed total."
         ),
         "repo_path": str(repo),
+        "business_rule": None,
     }
     assert result["source_issue"] == {
         "provider": "backlog",
