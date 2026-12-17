@@ -40,6 +40,8 @@ async def test_mcp_sdk_discovers_expected_typed_tools(tmp_path):
     names = {tool.name for tool in tools}
     assert {
         "analyze_bug",
+        "create_worktree",
+        "cleanup_worktree",
         "get_root_cause_report",
         "create_fix_plan",
         "get_fix_plan",
@@ -169,3 +171,45 @@ def test_remote_mcp_transport_requires_bearer_auth():
     assert denied.status_code == 401
     assert allowed.status_code == 200
     assert allowed.text == "ok"
+
+
+@pytest.mark.anyio
+async def test_mcp_create_worktree_uses_managed_worktree_service(tmp_path, monkeypatch):
+    def fake_create(self, **kwargs):
+        return {
+            "bug_id": kwargs["bug_id"],
+            "repository": str(kwargs["repo_path"]),
+            "branch_name": kwargs["branch_name"] or f"fix/{kwargs['bug_id']}",
+            "worktree_path": str(tmp_path / "worktrees" / kwargs["bug_id"]),
+            "base_commit": "a" * 40,
+            "status": "created",
+        }
+
+    monkeypatch.setattr("app.mcp_server.WorktreeService.create_worktree", fake_create)
+    config = _settings(tmp_path, mcp_allow_local_sensitive_tools=True)
+    server = build_mcp_server(config)
+    async with Client(server) as client:
+        result = await client.call_tool("create_worktree", {
+            "bug_id": "mcp-201", "repo_path": str(tmp_path), "base_ref": "HEAD"
+        })
+    assert result.structured_content["success"] is True
+    assert result.structured_content["data"]["branch_name"] == "fix/mcp-201"
+
+
+@pytest.mark.anyio
+async def test_mcp_cleanup_worktree_never_forces_dirty_cleanup(tmp_path, monkeypatch):
+    calls = {}
+    def fake_cleanup(self, **kwargs):
+        calls.update(kwargs)
+        return {"worktree_path": kwargs["worktree_path"], "status": "removed"}
+
+    monkeypatch.setattr("app.mcp_server.WorktreeService.cleanup_worktree", fake_cleanup)
+    config = _settings(tmp_path, mcp_allow_local_sensitive_tools=True)
+    server = build_mcp_server(config)
+    async with Client(server) as client:
+        result = await client.call_tool("cleanup_worktree", {
+            "repo_path": str(tmp_path),
+            "worktree_path": str(tmp_path / "worktrees" / "repo" / "mcp-201"),
+        })
+    assert result.structured_content["success"] is True
+    assert calls["force"] is False
