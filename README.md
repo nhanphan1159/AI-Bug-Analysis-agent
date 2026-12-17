@@ -194,38 +194,6 @@ local changes before cleanup; normal workflow cleanup must not force-remove a
 dirty worktree.
 
 
-```sh
-curl --fail-with-body http://127.0.0.1:8000/api/fixes/worktrees \
-  -H 'Content-Type: application/json' \
-  -d '{
-    "bug_id": "insurance-premium",
-    "repo_path": "/path/to/project-test/bug-demo",
-    "base_ref": "HEAD"
-  }'
-```
-
-The response includes the resolved repository root, `fix/insurance-premium`
-branch, external worktree path, immutable base commit SHA and `created` status.
-Creation rejects dirty repositories, invalid refs/branches, existing branches
-and path collisions. Cleanup accepts the returned path:
-
-```sh
-curl --fail-with-body -X DELETE http://127.0.0.1:8000/api/fixes/worktrees \
-  -H 'Content-Type: application/json' \
-  -d '{
-    "repo_path": "/path/to/project-test/bug-demo",
-    "worktree_path": "/path/to/ai-bug-analysis-agent-worktrees/bug-demo-<id>/insurance-premium"
-  }'
-```
-
-Only paths recorded as manager-owned and still registered by Git can be
-removed. Cleanup rejects uncommitted changes unless the request explicitly
-sets `"force": true`; the associated branch is never deleted. The manager
-serializes create/cleanup operations using a lock under the configured root.
-Git necessarily updates its shared administrative metadata (`.git` or the
-common Git directory) when registering a worktree and branch; it does not
-change the original worktree's checked-out files or branch.
-
 ## M2: evidence-based fix plans
 
 Phase 1 returns a `BugAnalysisReport`; Phase 2 returns that report extended with
