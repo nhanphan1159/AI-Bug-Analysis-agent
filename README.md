@@ -6,6 +6,10 @@ inside a clean, manager-owned Git worktree. M10 can publish the exact final-
 approved diff as a feature-branch commit and pull request; it never merges or
 pushes directly to the target branch.
 
+## Project roadmap
+
+The complete product roadmap, implementation status, architecture, acceptance criteria, security boundaries, test strategy and prioritized backlog for **all phases (1–4)** are maintained in [`docs/PROJECT_ROADMAP.md`](docs/PROJECT_ROADMAP.md). Use that document as the cross-phase source of truth; this README remains the setup and operational quick-start.
+
 ## Setup
 
 Requirements: Python 3.12+, Git, FFmpeg and FFprobe on `PATH`.
