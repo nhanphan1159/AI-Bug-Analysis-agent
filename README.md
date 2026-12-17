@@ -363,8 +363,12 @@ export MCP_REVIEWER_ID='human-operator'
 python -m app.mcp_server
 ```
 
-Only repository and video paths inside `MCP_ALLOWED_REPO_ROOTS` are accepted;
-code-modification and test tools additionally require an application-managed
+Only repository and video paths inside `MCP_ALLOWED_REPO_ROOTS` are accepted.
+The MCP server exposes `create_worktree` and `cleanup_worktree` so a client can
+create and remove manager-owned worktrees without calling the REST API. Worktree
+creation requires a clean allowlisted repository. MCP cleanup is non-forced and
+refuses dirty worktrees; review or preserve local changes before cleanup.
+Code-modification and test tools additionally require an application-managed
 worktree and the existing Phase 3 approvals. The approval tools use the
 configured `MCP_REVIEWER_ID`, not a caller-supplied identity. Local sensitive
 tools are disabled unless explicitly enabled for a trusted stdio client.
@@ -413,6 +417,12 @@ base branch.
 
 The MCP `create_pull_request` tool uses the same service and requires an
 authenticated sensitive-tool context plus the persisted final approval.
+
+The MCP worktree tools complete the local M1 lifecycle: call `create_worktree`
+with the bug ID and allowlisted repository path, then pass the returned
+`worktree_path` to `create_fix_plan`, `modify_code`, and test tools. Call
+`cleanup_worktree` only after preserving any required artifacts; it refuses to
+force-remove a dirty worktree.
 
 ## M9: resumable workflow orchestration
 
