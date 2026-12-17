@@ -138,12 +138,61 @@ signals, not runtime proof. Project-specific aliases and indirect data flow may
 not resolve. The default retriever is local lexical/structural ranking; there is
 no vector database or embedding API enabled by default.
 
-## Phase 3: isolated and human-gated fixes
+## Phase 3: automated bug fixing
 
-The worktree manager prepares a clean, dedicated branch and worktree for the
-fix workflow. It accepts a bug ID and repository path independently of the
-Phase 1/2 report schema; callers can pass the report's repository path without
-coupling Git operations to React, Vue, or analysis details.
+### M1: Git Worktree Manager
+
+M1 creates an isolated, manager-owned Git worktree and dedicated fix branch for
+each bug. It is the first Phase 3 stage and provides the safe execution
+environment used by M2 (fix planning), M3 (code modification), M4 (testing and
+regression) and M5 (human approval). The original checkout's working files and
+checked-out branch are not used for automated edits.
+
+The manager validates the repository path and Git state, resolves the requested
+base ref to an immutable commit SHA, creates the branch/worktree under
+`WORKTREE_ROOT`, and records ownership metadata. It rejects dirty source
+repositories, invalid refs, branch collisions and worktree path collisions.
+Cleanup only accepts a worktree recorded as manager-owned and still registered
+with Git; dirty worktrees are rejected unless the caller explicitly requests
+force cleanup. The associated fix branch is not deleted.
+
+Implementation: `app/services/worktree_service.py`,
+`app/services/git_service.py`, `app/api/fix_routes.py` and
+`app/schemas/worktree.py`.
+
+Create a managed worktree:
+
+```sh
+curl --fail-with-body http://127.0.0.1:8000/api/fixes/worktrees \\
+  -H 'Content-Type: application/json' \\
+  -d '{
+    "bug_id": "insurance-premium",
+    "repo_path": "/path/to/project-test/bug-demo",
+    "base_ref": "HEAD"
+  }'
+```
+
+The response provides the resolved repository root, fix branch, external
+worktree path, immutable base commit SHA and creation status. Pass the returned
+worktree identity/path to the following Phase 3 stages. The worktree root is
+configured by `WORKTREE_ROOT` (default:
+`~/.ai-bug-analysis-agent/worktrees`).
+
+Cleanup example:
+
+```sh
+curl --fail-with-body -X DELETE http://127.0.0.1:8000/api/fixes/worktrees \\
+  -H 'Content-Type: application/json' \\
+  -d '{
+    "repo_path": "/path/to/project-test/bug-demo",
+    "worktree_path": "/path/to/managed-worktrees/bug-demo-<id>/insurance-premium"
+  }'
+```
+
+Only manager-owned, Git-registered paths can be removed. Review and preserve
+local changes before cleanup; normal workflow cleanup must not force-remove a
+dirty worktree.
+
 
 ```sh
 curl --fail-with-body http://127.0.0.1:8000/api/fixes/worktrees \
