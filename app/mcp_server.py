@@ -28,6 +28,8 @@ from app.schemas.fix_plan import FixPlan
 from app.schemas.github import CreatePullRequestRequest, PullRequestReport
 from app.schemas.mcp import (
     MCPAnalyzeBugRequest,
+    MCPCreateWorktreeRequest,
+    MCPCleanupWorktreeRequest,
     MCPApproveFinalRequest,
     MCPApprovePlanRequest,
     MCPToolError,
@@ -156,6 +158,27 @@ class MCPTools:
         )
         return BugAnalysisReport.model_validate(
             self.artifacts.read_json(path)
+        )
+
+    def create_worktree(self, request: MCPCreateWorktreeRequest) -> dict[str, str]:
+        self._require_sensitive_access()
+        self._validate_bug_id(request.bug_id)
+        repository = self._allowed_local_path(request.repo_path)
+        return self.worktrees.create_worktree(
+            bug_id=request.bug_id,
+            repo_path=repository,
+            branch_name=request.branch_name,
+            base_ref=request.base_ref,
+        )
+
+    def cleanup_worktree(self, request: MCPCleanupWorktreeRequest) -> dict[str, str]:
+        self._require_sensitive_access()
+        repository = self._allowed_local_path(request.repo_path)
+        # MCP cleanup is deliberately non-forced: dirty worktrees must be reviewed first.
+        return self.worktrees.cleanup_worktree(
+            repo_path=repository,
+            worktree_path=request.worktree_path,
+            force=False,
         )
 
     def create_fix_plan(
@@ -372,6 +395,37 @@ def build_mcp_server(config: Settings = settings) -> MCPServer:
     ) -> MCPToolResult:
         """Get the persisted Phase 1 root-cause report for a bug ID."""
         return await _invoke(tools.get_root_cause_report, bug_id)
+
+    @server.tool(structured_output=True)
+    async def create_worktree(
+        bug_id: Annotated[str, Field(min_length=1, max_length=100)],
+        repo_path: Annotated[str, Field(min_length=1, max_length=4096)],
+        branch_name: Annotated[str | None, Field(min_length=1, max_length=255)] = None,
+        base_ref: Annotated[str, Field(min_length=1, max_length=255)] = "HEAD",
+    ) -> MCPToolResult:
+        """Create an isolated managed worktree from a clean allowlisted repository."""
+        try:
+            request = MCPCreateWorktreeRequest(
+                bug_id=bug_id, repo_path=repo_path,
+                branch_name=branch_name, base_ref=base_ref,
+            )
+        except ValidationError as exc:
+            return _failure(exc)
+        return await _invoke(tools.create_worktree, request)
+
+    @server.tool(structured_output=True)
+    async def cleanup_worktree(
+        repo_path: Annotated[str, Field(min_length=1, max_length=4096)],
+        worktree_path: Annotated[str, Field(min_length=1, max_length=4096)],
+    ) -> MCPToolResult:
+        """Remove a clean managed worktree; dirty worktrees are never force-removed."""
+        try:
+            request = MCPCleanupWorktreeRequest(
+                repo_path=repo_path, worktree_path=worktree_path,
+            )
+        except ValidationError as exc:
+            return _failure(exc)
+        return await _invoke(tools.cleanup_worktree, request)
 
     @server.tool(structured_output=True)
     async def create_fix_plan(
