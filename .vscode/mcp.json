@@ -7,7 +7,7 @@
       "cwd": "${workspaceFolder}",
       "env": {
         "MCP_TRANSPORT": "stdio",
-        "MCP_ALLOWED_REPO_ROOTS": "/Users/teq-mac2019-001/Desktop/work/AI-Agent",
+        "MCP_ALLOWED_REPO_ROOTS": "${workspaceFolder}/..",
         "MCP_ALLOW_LOCAL_SENSITIVE_TOOLS": "true",
         "MCP_REVIEWER_ID": "local-operator"
       }
