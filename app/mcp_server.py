@@ -37,12 +37,15 @@ from app.schemas.mcp import (
     MCPWorktreeRequest,
 )
 from app.schemas.phase3 import (
+    ApplyCodeRequest,
+    ApplyCodeResult,
     ApprovalDecisionRequest,
     ApprovalRecord,
     CodeChangeReport,
     TestReport,
     WorkflowStatusResponse,
 )
+from app.services.apply_code_service import ApplyCodeError, ApplyCodeService
 from app.services.fix_artifact_store import ArtifactStoreError, FixArtifactStore
 from app.services.fix_plan_workflow import FixPlanWorkflowError
 from app.services.git_service import GitError
@@ -283,6 +286,10 @@ class MCPTools:
             )
         )
 
+    def apply_approved_changes(self, request: ApplyCodeRequest) -> ApplyCodeResult:
+        self._require_sensitive_access()
+        return ApplyCodeService(self.config).apply(request)
+
     def create_pull_request(
         self, request: CreatePullRequestRequest
     ) -> PullRequestReport:
@@ -298,6 +305,7 @@ class MCPTools:
 
 _EXPECTED_ERRORS = (
     MCPAuthorizationError,
+    ApplyCodeError,
     InputError,
     ProviderError,
     ArtifactStoreError,
@@ -318,6 +326,7 @@ _EXPECTED_ERRORS = (
 def _failure(exc: Exception) -> MCPToolResult:
     codes = (
         (MCPAuthorizationError, "authorization_required"),
+        (ApplyCodeError, "apply_code_error"),
         (InputError, "invalid_input"),
         (ProviderError, "provider_error"),
         (ArtifactStoreError, "artifact_error"),
@@ -527,6 +536,29 @@ def build_mcp_server(config: Settings = settings) -> MCPServer:
         except ValidationError as exc:
             return _failure(exc)
         return await _invoke(tools.approve_final_changes, request)
+
+    @server.tool(structured_output=True)
+    async def apply_approved_changes(
+        bug_id: Annotated[str, Field(min_length=1, max_length=100)],
+        plan_id: Annotated[str, Field(min_length=1, max_length=100)],
+        plan_version: Annotated[int | None, Field(ge=1)] = None,
+        code_change_id: Annotated[str | None, Field(max_length=100)] = None,
+        diff_sha256: Annotated[str | None, Field(pattern=r"^[a-f0-9]{64}$")] = None,
+        target_branch: Annotated[str | None, Field(max_length=255)] = None,
+    ) -> MCPToolResult:
+        """Apply the exact final-approved Worktree patch to its original repository; never commits or pushes."""
+        try:
+            request = ApplyCodeRequest(
+                bug_id=bug_id,
+                plan_id=plan_id,
+                plan_version=plan_version,
+                code_change_id=code_change_id,
+                diff_sha256=diff_sha256,
+                target_branch=target_branch,
+            )
+        except ValidationError as exc:
+            return _failure(exc)
+        return await _invoke(tools.apply_approved_changes, request)
 
     @server.tool(structured_output=True)
     async def create_pull_request(
