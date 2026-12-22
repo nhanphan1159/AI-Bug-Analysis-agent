@@ -822,3 +822,42 @@ def test_end_to_end_analyze_to_apply_workflow(tmp_path, monkeypatch):
             phase3_routes.get_workflow_service,
         ):
             app.dependency_overrides.pop(dep, None)
+
+
+def test_historical_apply_record_blocks_reapply_after_another_workflow_apply(
+    apply_context, monkeypatch
+):
+    _approve_final(apply_context, "approved")
+    request = ApplyCodeRequest(
+        bug_id=apply_context["bug_id"],
+        plan_id=apply_context["plan"].plan_id,
+        plan_version=apply_context["plan"].plan_version,
+        code_change_id=apply_context["change"].code_change_id,
+        diff_sha256=apply_context["change"].diff_sha256,
+    )
+    first = apply_context["service"].apply(request)
+    assert first.apply_status == "applied"
+
+    # Simulate a later apply record belonging to workflow B. It must not hide
+    # workflow A's earlier successful apply record.
+    later_workflow_apply = first.model_copy(
+        update={
+            "apply_id": "apply-from-workflow-b",
+            "code_change_id": "code-change-from-workflow-b",
+            "plan_id": "plan-from-workflow-b",
+            "diff_sha256": "b" * 64,
+        }
+    )
+    apply_context["service"]._persist_result(later_workflow_apply)
+
+    def _unexpected_git_validation(*args, **kwargs):
+        pytest.fail("Duplicate apply must be detected before Git validation")
+
+    monkeypatch.setattr(
+        apply_context["service"],
+        "_load_worktree_metadata",
+        _unexpected_git_validation,
+    )
+
+    with pytest.raises(ApplyAlreadyAppliedError, match="already been applied"):
+        apply_context["service"].apply(request)
