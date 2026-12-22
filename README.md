@@ -412,6 +412,35 @@ arbitrary shell commands or unrestricted filesystem access. See the [MCP
 Python SDK 2.3.0 getting-started](https://py.sdk.modelcontextprotocol.io/get-started/)
 and [transport guide](https://py.sdk.modelcontextprotocol.io/run/).
 
+## Direct Branch execution-target inspection (read-only)
+
+The Direct Branch target endpoint only inspects the currently checked-out local
+branch. It does not edit files, switch branches, create worktrees, stage, commit,
+or push. Protect it with the workflow operator bearer token and explicitly
+allow repository roots:
+
+```sh
+export WORKFLOW_APPROVAL_TOKEN='replace-with-a-long-random-secret'
+export API_ALLOWED_REPO_ROOTS='/absolute/path/to/trusted-checkouts'
+export API_PROTECTED_BRANCHES='main,master,release'
+```
+
+`API_ALLOWED_REPO_ROOTS` is a comma-separated list of resolved directory roots.
+An empty value denies every repository. The resolved Git root must be equal to
+or below one configured root. `API_PROTECTED_BRANCHES` defaults to
+`main,master`; matching is case-insensitive.
+
+```sh
+curl --fail-with-body http://127.0.0.1:8000/api/fixes/execution-targets/inspect \
+  -H 'Authorization: Bearer '\"$WORKFLOW_APPROVAL_TOKEN\" \
+  -H 'Content-Type: application/json' \
+  -d '{"mode":"direct_branch","bug_id":"bug-123","repo_path":"/absolute/path/to/trusted-checkouts/project"}'
+```
+
+This endpoint is inspection-only. A future execution stage must re-check the
+current branch, HEAD commit and working-tree state immediately before execution;
+the deterministic target ID is not a lock or authorization token.
+
 ## M10: automated pull requests
 
 Configure `GITHUB_TOKEN` and `GITHUB_ALLOWED_REPOSITORIES` as above, and set
@@ -601,7 +630,7 @@ Uploads use unique request directories and are deleted on success or failure.
 | `MAX_CONTEXT_CHARS` | 30000 | Maximum serialized v2 context sent to the LLM (5,000-100,000) |
 | `LLM_TIMEOUT` | 120 | Timeout per provider call, seconds; retries HTTP 503 up to twice (1s, 2s backoff) |
 | `WORKSPACE_DIR` | `workspace` | Temporary-upload parent directory |
-| `WORKTREE_ROOT` | `~/.ai-bug-analysis-agent/worktrees` | External root for managed fix worktrees and ownership records |
+| `API_ALLOWED_REPO_ROOTS` | unset (deny all) | Comma-separated resolved local Git roots permitted for Direct Branch inspection; empty denies all |\n| `API_PROTECTED_BRANCHES` | `main,master` | Comma-separated branch names that Direct Branch inspection refuses |\n| `WORKTREE_ROOT` | `~/.ai-bug-analysis-agent/worktrees` | External root for managed fix worktrees and ownership records |
 | `BACKLOG_BASE_URL` | unset | HTTPS URL of the Backlog space |
 | `BACKLOG_API_KEY` | unset | Backlog API key; sent using the `Backlog-API-Key` header |
 | `BACKLOG_TIMEOUT_SECONDS` | 15 | Timeout for each Backlog API request |
