@@ -428,3 +428,40 @@ def test_enrichment_preserves_complete_original_video_observations(repository, m
 
     assert enriched.video_observations == original_observations
 
+
+
+def test_verified_plan_waits_for_approval_without_modification_or_testing(
+    client, repository, mp4, monkeypatch
+):
+    client, _stub = client
+    planner = _stub_proposal_planner(repository.parent)
+    original_create = planner.create_fix_plan
+
+    def verified_plan(*args, **kwargs):
+        plan, artifact = original_create(*args, **kwargs)
+        plan.business_rule_validation.status = "verified"
+        plan.business_rule_validation.rule = "Premium equals 10% of amount."
+        plan.status = "awaiting_human_review"
+        return plan, artifact
+
+    monkeypatch.setattr(planner, "create_fix_plan", verified_plan)
+    app.dependency_overrides[bug_routes.get_fix_planning_agent] = lambda: planner
+    response = client.post(
+        "/api/bugs/analyze",
+        data={
+            "title": "Premium is stale",
+            "description": "Premium does not update.",
+            "repo_path": str(repository),
+            "business_rule": "Premium equals 10% of amount.",
+        },
+        files={"video": ("recording.mp4", mp4.read_bytes(), "video/mp4")},
+    )
+    app.dependency_overrides.pop(bug_routes.get_fix_planning_agent, None)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["fix_plan"]["status"] == "awaiting_human_review"
+    assert body["code_changes"]["status"] == "not_applied"
+    assert body["test_report"] is None
+    assert body["human_review"]["status"] == "awaiting_plan_approval"
+    assert "stage=plan" in body["human_review"]["next_step"]
