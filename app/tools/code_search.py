@@ -28,13 +28,13 @@ def _is_cjk(token: str) -> bool:
 def search_keywords(text: str) -> list[str]:
     normalized = unicodedata.normalize("NFC", text)
     # One Unicode-aware tokenization pass; CJK words are handled as bigrams below.
-    words = re.findall(r"[^\\W\\d_][\\w]{1,63}", normalized, flags=re.UNICODE)
+    words = re.findall(r"[^\W\d_][\w]{1,63}", normalized, flags=re.UNICODE)
     terms = [
         word.casefold()
         for word in words
         if not _is_cjk(word)
     ]
-    for run in re.findall(r"[\\u3040-\\u30ff\\u3400-\\u4dbf\\u4e00-\\u9fff]+", normalized):
+    for run in re.findall(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]+", normalized):
         terms.extend(run[index:index + 2] for index in range(max(0, len(run) - 1)))
         if len(run) == 1:
             terms.append(run)
