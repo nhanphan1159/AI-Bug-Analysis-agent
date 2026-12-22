@@ -630,7 +630,9 @@ Uploads use unique request directories and are deleted on success or failure.
 | `MAX_CONTEXT_CHARS` | 30000 | Maximum serialized v2 context sent to the LLM (5,000-100,000) |
 | `LLM_TIMEOUT` | 120 | Timeout per provider call, seconds; retries HTTP 503 up to twice (1s, 2s backoff) |
 | `WORKSPACE_DIR` | `workspace` | Temporary-upload parent directory |
-| `API_ALLOWED_REPO_ROOTS` | unset (deny all) | Comma-separated resolved local Git roots permitted for Direct Branch inspection; empty denies all |\n| `API_PROTECTED_BRANCHES` | `main,master` | Comma-separated branch names that Direct Branch inspection refuses |\n| `WORKTREE_ROOT` | `~/.ai-bug-analysis-agent/worktrees` | External root for managed fix worktrees and ownership records |
+| `API_ALLOWED_REPO_ROOTS` | unset (deny all) | Comma-separated resolved local Git roots permitted for Direct Branch inspection; empty denies all |
+| `API_PROTECTED_BRANCHES` | `main,master` | Comma-separated branch names that Direct Branch inspection refuses |
+| `WORKTREE_ROOT` | `~/.ai-bug-analysis-agent/worktrees` | External root for managed fix worktrees and ownership records |
 | `BACKLOG_BASE_URL` | unset | HTTPS URL of the Backlog space |
 | `BACKLOG_API_KEY` | unset | Backlog API key; sent using the `Backlog-API-Key` header |
 | `BACKLOG_TIMEOUT_SECONDS` | 15 | Timeout for each Backlog API request |
