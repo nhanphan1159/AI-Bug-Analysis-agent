@@ -61,6 +61,8 @@ class Settings(BaseSettings):
 
     workspace_dir: Path = Path("workspace")
     worktree_root: Path = Path.home() / ".ai-bug-analysis-agent" / "worktrees"
+    api_allowed_repo_roots: str = ""
+    api_protected_branches: str = "main,master"
 
     @model_validator(mode="before")
     @classmethod

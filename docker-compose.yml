@@ -7,6 +7,8 @@ x-app-environment: &app-environment
   WORKFLOW_SQLITE_PATH: /data/workspace/workflows.sqlite
   WORKSPACE_DIR: /data/workspace
   WORKTREE_ROOT: /data/worktrees
+  API_ALLOWED_REPO_ROOTS: ${API_ALLOWED_REPO_ROOTS:-/data/repositories}
+  API_PROTECTED_BRANCHES: ${API_PROTECTED_BRANCHES:-main,master}
   AI_MODEL: ${AI_MODEL:-gemini/gemini-3.5-flash-lite}
   AI_API_KEY: ${AI_API_KEY:-}
   AI_API_KEY_FILE: ${AI_API_KEY_FILE:-}

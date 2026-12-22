@@ -8,6 +8,7 @@ from app.api.backlog_routes import router as backlog_router
 from app.api.bug_routes import router as bug_router, v2_router as bug_v2_router
 from app.api.fix_plan_routes import router as fix_plan_router
 from app.api.fix_routes import router as fix_router
+from app.api.execution_target_routes import router as execution_target_router
 from app.api.github_routes import router as github_router
 from app.api.phase3_routes import router as phase3_router
 from app.api.workflow_routes import router as workflow_router
@@ -56,6 +57,7 @@ app.include_router(bug_router)
 app.include_router(bug_v2_router)
 app.include_router(backlog_router)
 app.include_router(fix_router)
+app.include_router(execution_target_router)
 app.include_router(fix_plan_router)
 app.include_router(phase3_router)
 app.include_router(github_router)
