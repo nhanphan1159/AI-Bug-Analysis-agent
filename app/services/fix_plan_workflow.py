@@ -110,11 +110,20 @@ class FixPlanWorkflowService:
                 *plan.implementation_strategy,
                 f"Apply confirmed business rule: {request.rule.strip()}",
             ]))
+            approval_ready = (
+                plan.root_cause_verification.status == "supported"
+                and plan.root_cause_verification.confidence_level == "high"
+                and bool(plan.root_cause_verification.evidence_ids)
+                and bool(plan.files_to_modify)
+                and not remaining_questions
+            )
             revised = FixPlan.model_validate({
                 **plan.model_dump(mode="json"),
                 "plan_id": str(uuid4()),
                 "plan_version": version,
-                "status": "awaiting_human_review",
+                "status": (
+                    "awaiting_human_review" if approval_ready else "needs_review"
+                ),
                 "business_rule_validation": business_rule.model_dump(mode="json"),
                 "unresolved_questions": remaining_questions,
                 "implementation_strategy": updated_strategy,
