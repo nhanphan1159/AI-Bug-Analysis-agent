@@ -10,6 +10,9 @@ def test_search_keywords_supports_english_identifiers_and_vietnamese():
     assert "bảo" in terms
     assert "hiểm" in terms
     assert "cập" in terms
+    assert "ng" not in terms
+    assert "kh" not in terms
+    assert "is" not in search_keywords("premium is updated")
 
 
 def test_search_keywords_normalizes_vietnamese_unicode():
