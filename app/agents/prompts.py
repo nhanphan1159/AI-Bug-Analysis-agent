@@ -22,7 +22,7 @@ def build_video_prompt(title: str, description: str) -> str:
         "Extract useful UI labels, identifiers and domain terms for code search. " 
         "For non-English labels, also provide likely English source-code identifiers or " 
         "synonyms in search_terms (for example Vietnamese premium/tien bao hiem -> " 
-        "premium/insurance, Japanese 合計 -> total). Preserve exact visible terms too. "
+        "premium/insurance). Preserve exact visible terms too. "
         "Include sampling limitations; frames cannot establish every click or timing.\n"
         + json.dumps({"untrusted_ticket": {"title": title, "description": description}})
     )
