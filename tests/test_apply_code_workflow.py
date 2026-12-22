@@ -670,8 +670,6 @@ def test_end_to_end_analyze_to_apply_workflow(tmp_path, monkeypatch):
     )
     app.dependency_overrides[bug_routes.get_llm] = lambda: llm
     app.dependency_overrides[bug_routes.get_fix_planning_agent] = lambda: planner
-    app.dependency_overrides[bug_routes.get_code_preview_agent] = lambda: code_agent
-    app.dependency_overrides[bug_routes.get_testing_agent] = lambda: tester
     app.dependency_overrides[fix_plan_routes.get_fix_plan_workflow_service] = (
         lambda: FixPlanWorkflowService(config, worktrees)
     )
@@ -816,8 +814,6 @@ def test_end_to_end_analyze_to_apply_workflow(tmp_path, monkeypatch):
         for dep in (
             bug_routes.get_llm,
             bug_routes.get_fix_planning_agent,
-            bug_routes.get_code_preview_agent,
-            bug_routes.get_testing_agent,
             fix_plan_routes.get_fix_plan_workflow_service,
             phase3_routes.get_code_modification_agent,
             phase3_routes.get_testing_agent,

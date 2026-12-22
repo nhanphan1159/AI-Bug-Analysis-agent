@@ -118,8 +118,10 @@ def enrich_bug_analysis_report(
             [],
         )
         validate_code_references(enhanced, built.source_context)
-        if enhanced.video_observations != report.video_observations:
-            raise ProviderError("Enhanced report changed the supplied video observations")
+        # The bounded repository context may omit or shorten observations to fit
+        # the prompt budget. Preserve the validated Phase 1 observations verbatim;
+        # run_bug_analysis remains responsible for validating them against video input.
+        enhanced.video_observations = report.video_observations
         enhanced.business_rule = report.business_rule
         enhanced.analysis_limitations = list(dict.fromkeys([
             *enhanced.analysis_limitations, *analysis.limitations,

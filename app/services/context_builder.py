@@ -895,7 +895,7 @@ def build_enhanced_report_prompt(context_json: str) -> str:
         "an amount field as user-editable unless a source input control supports it. "
         "Treat absence findings as scoped to the successfully parsed files and state "
         "that scope explicitly. "
-        "Keep the original video observations and framework unchanged. "
+        "The video observations shown in this bounded context may be shortened or omitted to fit the prompt budget; do not infer or add observations. The server will restore the original validated Phase 1 observations. Keep the framework unchanged. "
         "Preserve the supplied business_rule exactly and use it as requirement "
         "evidence; retain only questions it does not sufficiently answer. "
         "For relevant_files cite only exact code and line ranges in retrieved search_results. "

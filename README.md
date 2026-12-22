@@ -214,8 +214,7 @@ curl --fail-with-body http://127.0.0.1:8000/api/fixes/plans \
 ```
 
 Save the JSON response at `$REPORT` before running the standalone M2 command.
-The `/api/bugs/analyze` route already runs M1 and M2 in one request; use the
-standalone command only when supplying a report from another source. The
+The `/api/bugs/analyze` route runs analysis and M1/M2 planning in one request; it does not execute M3 or M4. Use the standalone command only when supplying a report from another source. The
 planner resolves the original repository and bug association from M1's manager
 record. Missing report fields return FastAPI's structured HTTP 422 validation
 details.

@@ -10,12 +10,7 @@ from pydantic import BaseModel, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from app.agents.bug_agent import run_bug_analysis, run_bug_analysis_v2
-from app.agents.code_modification_agent import (
-    CodeModificationAgent,
-    CodeModificationError,
-)
 from app.agents.fix_planning_agent import FixPlanningAgent
-from app.agents.testing_agent import TestingAgent, TestRunnerError
 from app.config import settings
 from app.errors import InputError, MediaToolError, ProviderError
 from app.schemas.bug_proposal import (
@@ -57,19 +52,6 @@ def get_fix_planning_agent(
     llm: Annotated[AnalysisLLM, Depends(get_llm)],
 ) -> FixPlanningAgent:
     return FixPlanningAgent(settings, llm=llm)
-
-
-def get_testing_agent(
-    planner: Annotated[FixPlanningAgent, Depends(get_fix_planning_agent)],
-) -> TestingAgent:
-    return TestingAgent(settings, worktrees=planner.worktrees)
-
-
-def get_code_preview_agent(
-    llm: Annotated[AnalysisLLM, Depends(get_llm)],
-    planner: Annotated[FixPlanningAgent, Depends(get_fix_planning_agent)],
-) -> CodeModificationAgent:
-    return CodeModificationAgent(settings, llm=llm, worktrees=planner.worktrees)
 
 
 async def _analyze_upload(
@@ -134,8 +116,6 @@ async def analyze_bug(
     video: Annotated[UploadFile, File()],
     llm: Annotated[AnalysisLLM, Depends(get_llm)],
     planner: Annotated[FixPlanningAgent, Depends(get_fix_planning_agent)],
-    code_agent: Annotated[CodeModificationAgent, Depends(get_code_preview_agent)],
-    tester: Annotated[TestingAgent, Depends(get_testing_agent)],
     business_rule: Annotated[
         str | None, Form(max_length=4000, pattern=r"\S")
     ] = None,
@@ -214,62 +194,36 @@ async def analyze_bug(
             note=question,
         )
         test_report = None
-        if plan.business_rule_validation.status == "verified":
-            if plan.status == "awaiting_human_review":
-                change = await run_in_threadpool(
-                    code_agent.modify,
-                    bug_id,
-                    plan.plan_id,
-                    worktree["worktree_path"],
-                    False,
-                )
-                code_changes = AppliedCodeChanges(
-                    status="applied",
-                    applied_in_worktree=True,
-                    code_change_id=change.code_change_id,
-                    summary=change.summary,
-                    changed_files=[item.file_path for item in change.changed_files],
-                    diff=change.diff,
-                    diff_sha256=change.diff_sha256,
-                    note="Applied only in the isolated worktree; the source repository is unchanged.",
-                )
-                test_report = await run_in_threadpool(
-                    tester.run,
-                    bug_id,
-                    plan.plan_id,
-                    worktree["worktree_path"],
-                    False,
-                )
-            else:
-                code_changes = AppliedCodeChanges(
-                    status="not_applied",
-                    summary="The plan has unresolved questions or insufficient root-cause evidence, so no code was changed.",
-                    note="Review the fix plan uncertainties before continuing.",
-                )
-        if code_changes.status == "applied" and test_report is not None:
-            passed = test_report.overall_status == "passed"
-            human_review = HumanReview(
-                status="awaiting_final_approval" if passed else "blocked",
-                worktree_path=worktree["worktree_path"],
-                diff_sha256=code_changes.diff_sha256,
-                next_step=(
-                    "Review diff and test results, then POST /api/fixes/approvals "
-                    "(stage=final) with this diff_sha256 to approve."
-                    if passed
-                    else "Tests did not pass; request changes or fix before approval."
+        plan_ready = (
+            plan.business_rule_validation.status == "verified"
+            and plan.status == "awaiting_human_review"
+        )
+        if plan_ready:
+            code_changes = AppliedCodeChanges(
+                status="not_applied",
+                summary="Fix plan is ready for human approval; no code has been modified.",
+                note=(
+                    "Review the fix plan, then POST /api/fixes/approvals "
+                    "(stage=plan, decision=approved). After approval, use "
+                    "POST /api/fixes/code-modifications and POST /api/fixes/tests/run."
                 ),
             )
-        else:
-            human_review = HumanReview(
-                status=(
-                    "needs_input" if code_changes.status == "needs_input" else "not_ready"
-                ),
-                worktree_path=worktree["worktree_path"],
-                next_step=code_changes.note or code_changes.summary,
+        elif plan.business_rule_validation.status == "verified":
+            code_changes = AppliedCodeChanges(
+                status="not_applied",
+                summary="The plan has unresolved questions or insufficient root-cause evidence, so no code was changed.",
+                note="Review the fix plan uncertainties before continuing.",
             )
+        human_review = HumanReview(
+            status=(
+                "awaiting_plan_approval" if plan_ready
+                else "needs_input" if code_changes.status == "needs_input"
+                else "not_ready"
+            ),
+            worktree_path=worktree["worktree_path"],
+            next_step=code_changes.note or code_changes.summary,
+        )
     except (
-        CodeModificationError,
-        TestRunnerError,
         InputError,
         WorktreeError,
         GitError,
@@ -290,8 +244,6 @@ async def analyze_bug(
                 bug_id,
                 type(cleanup_error).__name__,
             )
-        if isinstance(exc, (CodeModificationError, TestRunnerError)):
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
         if isinstance(exc, (InputError, WorktreeInputError)):
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if isinstance(exc, WorktreeNotFoundError):

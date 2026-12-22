@@ -1,4 +1,5 @@
 import re
+import unicodedata
 from pathlib import Path
 
 from app.schemas.bug_report import SourceSnippet
@@ -6,15 +7,22 @@ from app.schemas.bug_report import SourceSnippet
 
 STOP_WORDS = {
     "the", "and", "for", "this", "that", "with", "from", "when", "then",
-    "does", "not", "are", "was", "bug", "should", "after", "before", "into",
+    "does", "not", "are", "was", "is", "bug", "should", "after", "before", "into",
+    "va", "la", "cua", "cho", "voi", "trong", "tren", "duoi", "mot", "nhung",
+    "cac", "khi", "thi", "da", "se", "duoc", "khong", "nay", "do", "tu",
+    "và", "là", "của", "cho", "với", "trong", "trên", "dưới", "một",
+    "những", "các", "khi", "thì", "đã", "sẽ", "được", "không", "này",
+    "đó", "từ", "ở", "tại", "về", "đang", "bị", "có", "nếu", "thì",
 }
 
 
 def search_keywords(text: str) -> list[str]:
+    normalized = unicodedata.normalize("NFC", text)
+    words = re.findall(r"[^\W\d_][\w]{1,63}", normalized)
+    terms = [word.casefold() for word in words]
     return list(dict.fromkeys(
-        word.lower()
-        for word in re.findall(r"[a-zA-Z_][a-zA-Z0-9_]{2,63}", text)
-        if word.lower() not in STOP_WORDS
+        term for term in terms
+        if term.casefold() not in STOP_WORDS and len(term) >= 2
     ))[:80]
 
 
@@ -37,7 +45,6 @@ def matched_snippet(
         return None
     best = max(range(len(lines)), key=scores.__getitem__)
     start = max(0, best - 8)
-    # Very long/minified lines cannot provide a whole-line citation.
     while start < best and sum(len(line) for line in lines[start:best + 1]) > max_chars:
         start += 1
     selected = []

@@ -640,7 +640,18 @@ def build_bug_workflow_graph(nodes: WorkflowNodes, checkpointer: Any):
     )
     builder.add_edge("plan_blocked", END)
     builder.add_edge("business_rule_pending", "business_rule")
-    builder.add_edge("business_rule", "plan_review_pending")
+    builder.add_conditional_edges(
+        "business_rule",
+        lambda state: (
+            "plan_review_pending"
+            if state["fix_plan"]["status"] == "awaiting_human_review"
+            else "plan_blocked"
+        ),
+        {
+            "plan_review_pending": "plan_review_pending",
+            "plan_blocked": "plan_blocked",
+        },
+    )
     builder.add_edge("plan_review_pending", "plan_approval")
     builder.add_conditional_edges(
         "plan_approval",

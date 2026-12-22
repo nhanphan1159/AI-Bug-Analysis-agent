@@ -6,12 +6,12 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app.agents.bug_agent import run_bug_analysis
+from app.agents.bug_agent import enrich_bug_analysis_report, run_bug_analysis
 from app.api import bug_routes
 from app.config import Settings
 from app.errors import ProviderError
 from app.main import app
-from app.schemas.bug_report import BugAnalysisReport, VideoAnalysis
+from app.schemas.bug_report import BugAnalysisReport, VideoAnalysis, VideoObservation
 from app.schemas.code_intelligence import BugAnalysisReportV2
 from app.schemas.fix_plan import FixPlan
 
@@ -287,6 +287,8 @@ def test_business_rule_reaches_analysis_prompt_report_and_planner(client, reposi
         planner.report.model_dump_json()
     ).business_rule == rule
     assert response.json()["fix_plan"]["status"] == "needs_input"
+    assert response.json()["code_changes"]["status"] == "needs_input"
+    assert response.json()["test_report"] is None
 
 
 def test_v2_analysis_adds_bounded_repository_intelligence(client, repository, mp4):
@@ -405,3 +407,60 @@ def test_rejects_fabricated_video_evidence(repository, mp4):
             return result
     with pytest.raises(ProviderError, match="timestamp"):
         run_bug_analysis("checkout", "stale total", mp4, repository, InvalidLLM())
+
+def test_enrichment_preserves_complete_original_video_observations(repository, mp4):
+    stub = StubLLM()
+    report = run_bug_analysis(
+        "checkout", "stale total", mp4, repository, stub,
+        Settings(_env_file=None, max_video_frames=2),
+    )
+    original_observations = [
+        VideoObservation(timestamp=0, observation=f"Observation {index}: " + ("detail " * 60))
+        for index in range(16)
+    ]
+    report.video_observations = original_observations
+
+    enriched = enrich_bug_analysis_report(
+        report, "checkout", "stale total", repository, llm=stub,
+        config=Settings(_env_file=None, max_video_frames=2),
+    )
+
+    assert enriched.video_observations == original_observations
+
+
+
+def test_verified_plan_waits_for_approval_without_modification_or_testing(
+    client, repository, mp4, monkeypatch
+):
+    client, _stub = client
+    planner = _stub_proposal_planner(repository.parent)
+    original_create = planner.create_fix_plan
+
+    def verified_plan(*args, **kwargs):
+        plan, artifact = original_create(*args, **kwargs)
+        plan.business_rule_validation.status = "verified"
+        plan.business_rule_validation.rule = "Premium equals 10% of amount."
+        plan.status = "awaiting_human_review"
+        return plan, artifact
+
+    monkeypatch.setattr(planner, "create_fix_plan", verified_plan)
+    app.dependency_overrides[bug_routes.get_fix_planning_agent] = lambda: planner
+    response = client.post(
+        "/api/bugs/analyze",
+        data={
+            "title": "Premium is stale",
+            "description": "Premium does not update.",
+            "repo_path": str(repository),
+            "business_rule": "Premium equals 10% of amount.",
+        },
+        files={"video": ("recording.mp4", mp4.read_bytes(), "video/mp4")},
+    )
+    app.dependency_overrides.pop(bug_routes.get_fix_planning_agent, None)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["fix_plan"]["status"] == "awaiting_human_review"
+    assert body["code_changes"]["status"] == "not_applied"
+    assert body["test_report"] is None
+    assert body["human_review"]["status"] == "awaiting_plan_approval"
+    assert "stage=plan" in body["human_review"]["next_step"]
