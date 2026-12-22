@@ -7,21 +7,33 @@ from app.schemas.bug_report import SourceSnippet
 
 STOP_WORDS = {
     "the", "and", "for", "this", "that", "with", "from", "when", "then",
-    "does", "not", "are", "was", "bug", "should", "after", "before", "into",
+    "does", "not", "are", "was", "is", "bug", "should", "after", "before", "into",
     "va", "la", "cua", "cho", "voi", "trong", "tren", "duoi", "mot", "nhung",
     "cac", "khi", "thi", "da", "se", "duoc", "khong", "nay", "do", "tu",
+    "và", "là", "của", "cho", "với", "trong", "trên", "dưới", "một",
+    "những", "các", "khi", "thì", "đã", "sẽ", "được", "không", "này",
+    "đó", "từ", "ở", "tại", "về", "đang", "bị", "có", "nếu", "thì",
 }
+
+
+def _is_cjk(token: str) -> bool:
+    return any(
+        0x3400 <= ord(char) <= 0x9FFF
+        or 0xF900 <= ord(char) <= 0xFAFF
+        or 0x3040 <= ord(char) <= 0x30FF
+        for char in token
+    )
 
 
 def search_keywords(text: str) -> list[str]:
     normalized = unicodedata.normalize("NFC", text)
-    terms: list[str] = []
-    terms.extend(
-        token.lower()
-        for token in re.findall(r"[A-Za-z_$][A-Za-z0-9_$]{1,63}", normalized)
-    )
+    # One Unicode-aware tokenization pass; CJK words are handled as bigrams below.
     words = re.findall(r"[^\\W\\d_][\\w]{1,63}", normalized, flags=re.UNICODE)
-    terms.extend(word.casefold() for word in words)
+    terms = [
+        word.casefold()
+        for word in words
+        if not _is_cjk(word)
+    ]
     for run in re.findall(r"[\\u3040-\\u30ff\\u3400-\\u4dbf\\u4e00-\\u9fff]+", normalized):
         terms.extend(run[index:index + 2] for index in range(max(0, len(run) - 1)))
         if len(run) == 1:
@@ -51,7 +63,6 @@ def matched_snippet(
         return None
     best = max(range(len(lines)), key=scores.__getitem__)
     start = max(0, best - 8)
-    # Very long/minified lines cannot provide a whole-line citation.
     while start < best and sum(len(line) for line in lines[start:best + 1]) > max_chars:
         start += 1
     selected = []
