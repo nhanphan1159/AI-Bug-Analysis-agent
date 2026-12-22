@@ -6,12 +6,12 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from app.agents.bug_agent import run_bug_analysis
+from app.agents.bug_agent import enrich_bug_analysis_report, run_bug_analysis
 from app.api import bug_routes
 from app.config import Settings
 from app.errors import ProviderError
 from app.main import app
-from app.schemas.bug_report import BugAnalysisReport, VideoAnalysis
+from app.schemas.bug_report import BugAnalysisReport, VideoAnalysis, VideoObservation
 from app.schemas.code_intelligence import BugAnalysisReportV2
 from app.schemas.fix_plan import FixPlan
 
@@ -405,3 +405,23 @@ def test_rejects_fabricated_video_evidence(repository, mp4):
             return result
     with pytest.raises(ProviderError, match="timestamp"):
         run_bug_analysis("checkout", "stale total", mp4, repository, InvalidLLM())
+
+def test_enrichment_preserves_complete_original_video_observations(repository, mp4):
+    stub = StubLLM()
+    report = run_bug_analysis(
+        "checkout", "stale total", mp4, repository, stub,
+        Settings(_env_file=None, max_video_frames=2),
+    )
+    original_observations = [
+        VideoObservation(timestamp=0, observation=f"Observation {index}: " + ("detail " * 60))
+        for index in range(16)
+    ]
+    report.video_observations = original_observations
+
+    enriched = enrich_bug_analysis_report(
+        report, "checkout", "stale total", repository, llm=stub,
+        config=Settings(_env_file=None, max_video_frames=2),
+    )
+
+    assert enriched.video_observations == original_observations
+
