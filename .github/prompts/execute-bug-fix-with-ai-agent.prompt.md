@@ -19,11 +19,11 @@ Use the connected `ai-bug-analysis-agent` MCP server as the execution engine. Do
 
 ## Backend workflow
 1. Generate a unique safe `bug_id`.
-2. Call `analyze_bug(bug_id, title, description, repo_path, video_path)`. The current MCP contract requires a local MP4 path; do not omit it or pass a browser URL.
+2. Call `analyze_bug(bug_id, title, description, repo_path, video_path, business_rule=...)`. The current MCP contract requires a local MP4 path; do not omit it or pass a browser URL. Pass `business_rule` when the user has already provided a clear rule.
 3. Inspect the returned Root Cause Report. Call `get_root_cause_report` to retrieve the persisted report if needed.
 4. Call `create_worktree` and retain the exact returned `worktree_path`, branch name and base commit.
 5. Call `create_fix_plan` with `bug_id` and the returned `worktree_path`. Use `get_fix_plan` to retrieve the plan if needed.
-6. Present the plan, evidence, affected files and risk assessment. Wait for explicit user approval.
+6. If the plan is `needs_input` awaiting a business rule, obtain the confirmed rule from the user and call `provide_business_rule`. Present the plan, evidence, affected files and risk assessment. Wait for explicit user approval.
 7. Call `approve_fix_plan` with the exact plan ID/version and the user's decision.
 8. Only after the backend confirms plan approval, call `modify_code`.
 9. Call `run_regression_tests`, then inspect `get_test_report`. Report every failed, skipped or not-run check accurately.
@@ -33,7 +33,7 @@ Use the connected `ai-bug-analysis-agent` MCP server as the execution engine. Do
 13. Call `get_bug_workflow_status` and report the persisted final state.
 
 ## Current capability boundaries
-- Current server tool names include `analyze_bug`, `get_root_cause_report`, `create_worktree`, `cleanup_worktree`, `create_fix_plan`, `get_fix_plan`, `approve_fix_plan`, `modify_code`, `run_regression_tests`, `get_test_report`, `approve_final_changes`, `apply_approved_changes`, `create_pull_request` and `get_bug_workflow_status`.
+- Current server tool names include `analyze_bug`, `get_root_cause_report`, `create_worktree`, `cleanup_worktree`, `create_fix_plan`, `get_fix_plan`, `provide_business_rule`, `approve_fix_plan`, `modify_code`, `get_code_change`, `run_regression_tests`, `get_test_report`, `approve_final_changes`, `apply_approved_changes`, `create_pull_request` and `get_bug_workflow_status`.
 - There is no separate `analyze_repository`, `run_tests` or `request_approval` tool in the current server. Use only discovered names.
 - Current M3/M4 MCP execution is through a manager-owned Worktree. Do not claim direct in-place branch modification is supported until the backend implements and tests that execution mode.
 - Creating a PR is a separate action and requires an explicit user request.

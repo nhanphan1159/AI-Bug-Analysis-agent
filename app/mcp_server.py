@@ -32,6 +32,7 @@ from app.schemas.mcp import (
     MCPCleanupWorktreeRequest,
     MCPApproveFinalRequest,
     MCPApprovePlanRequest,
+    MCPProvideBusinessRuleRequest,
     MCPToolError,
     MCPToolResult,
     MCPWorktreeRequest,
@@ -41,13 +42,17 @@ from app.schemas.phase3 import (
     ApplyCodeResult,
     ApprovalDecisionRequest,
     ApprovalRecord,
+    BusinessRuleInputRequest,
     CodeChangeReport,
     TestReport,
     WorkflowStatusResponse,
 )
 from app.services.apply_code_service import ApplyCodeError, ApplyCodeService
 from app.services.fix_artifact_store import ArtifactStoreError, FixArtifactStore
-from app.services.fix_plan_workflow import FixPlanWorkflowError
+from app.services.fix_plan_workflow import (
+    FixPlanWorkflowError,
+    FixPlanWorkflowService,
+)
 from app.services.git_service import GitError
 from app.services.phase3_workflow import Phase3WorkflowService
 from app.services.pull_request_workflow import (
@@ -132,6 +137,7 @@ class MCPTools:
             title=request.title,
             description=request.description,
             repo_path=request.repo_path,
+            business_rule=request.business_rule,
         )
         repository = self._allowed_local_path(bug_input.repo_path)
         video = self._allowed_local_path(request.video_path, must_be_file=True)
@@ -145,6 +151,7 @@ class MCPTools:
             video_path=video,
             repo_path=repository,
             config=self.config,
+            business_rule=bug_input.business_rule,
         )
         self.artifacts.write_json(
             "mcp-reports",
@@ -210,6 +217,24 @@ class MCPTools:
         )
         return FixPlan.model_validate(self.artifacts.read_json(path))
 
+    def provide_business_rule(
+        self, request: MCPProvideBusinessRuleRequest
+    ) -> FixPlan:
+        self._require_sensitive_access()
+        if not self.config.mcp_reviewer_id.strip():
+            raise MCPAuthorizationError(
+                "MCP_REVIEWER_ID must identify the operator confirming the business rule"
+            )
+        return FixPlanWorkflowService(self.config).provide_business_rule(
+            request.bug_id,
+            request.plan_id,
+            BusinessRuleInputRequest(
+                rule=request.rule,
+                reviewer=self.config.mcp_reviewer_id,
+                test_only=request.test_only,
+            ),
+        )
+
     def approve_fix_plan(
         self, request: MCPApprovePlanRequest
     ) -> ApprovalRecord:
@@ -244,6 +269,11 @@ class MCPTools:
             request.plan_id,
             worktree,
         )
+
+    def get_code_change(self, bug_id: str) -> CodeChangeReport:
+        self._validate_bug_id(bug_id)
+        path = self.artifacts.latest_report_path("code-changes", bug_id)
+        return CodeChangeReport.model_validate(self.artifacts.read_json(path))
 
     def run_regression_tests(
         self, request: MCPWorktreeRequest
@@ -384,6 +414,9 @@ def build_mcp_server(config: Settings = settings) -> MCPServer:
         description: Annotated[str, Field(min_length=1, max_length=20000)],
         repo_path: Annotated[str, Field(min_length=1, max_length=4096)],
         video_path: Annotated[str, Field(min_length=1, max_length=4096)],
+        business_rule: Annotated[
+            str | None, Field(max_length=4000, pattern=r"\S")
+        ] = None,
     ) -> MCPToolResult:
         """Analyze a bug using a bounded local MP4 and an allowlisted repository."""
         try:
@@ -393,6 +426,7 @@ def build_mcp_server(config: Settings = settings) -> MCPServer:
                 description=description,
                 repo_path=repo_path,
                 video_path=video_path,
+                business_rule=business_rule,
             )
         except ValidationError as exc:
             return _failure(exc)
@@ -453,6 +487,25 @@ def build_mcp_server(config: Settings = settings) -> MCPServer:
         return await _invoke(tools.get_fix_plan, bug_id, plan_id)
 
     @server.tool(structured_output=True)
+    async def provide_business_rule(
+        bug_id: Annotated[str, Field(min_length=1, max_length=100)],
+        plan_id: Annotated[str, Field(min_length=1, max_length=100)],
+        rule: Annotated[str, Field(min_length=1, max_length=4000, pattern=r"\S")],
+        test_only: bool = False,
+    ) -> MCPToolResult:
+        """Record the configured human reviewer's confirmed business rule for a needs_input plan."""
+        try:
+            request = MCPProvideBusinessRuleRequest(
+                bug_id=bug_id,
+                plan_id=plan_id,
+                rule=rule,
+                test_only=test_only,
+            )
+        except ValidationError as exc:
+            return _failure(exc)
+        return await _invoke(tools.provide_business_rule, request)
+
+    @server.tool(structured_output=True)
     async def approve_fix_plan(
         bug_id: Annotated[str, Field(min_length=1, max_length=100)],
         plan_id: Annotated[str, Field(min_length=1, max_length=100)],
@@ -489,6 +542,13 @@ def build_mcp_server(config: Settings = settings) -> MCPServer:
         except ValidationError as exc:
             return _failure(exc)
         return await _invoke(tools.modify_code, request)
+
+    @server.tool(structured_output=True)
+    async def get_code_change(
+        bug_id: Annotated[str, Field(min_length=1, max_length=100)],
+    ) -> MCPToolResult:
+        """Get the latest persisted Phase 3 code change report and diff SHA256."""
+        return await _invoke(tools.get_code_change, bug_id)
 
     @server.tool(structured_output=True)
     async def run_regression_tests(

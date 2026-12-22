@@ -8,12 +8,13 @@
 
 ## Available MCP tools
 Use only tools actually exposed by the connected server:
-- `analyze_bug`: required `bug_id`, `title`, `description`, `repo_path`, and `video_path` (local MP4).
+- `analyze_bug`: required `bug_id`, `title`, `description`, `repo_path`, `video_path` (local MP4), and optional `business_rule`.
 - `get_root_cause_report`: retrieve the persisted Phase 1 report.
 - `create_worktree` / `cleanup_worktree`: manage isolated worktrees.
 - `create_fix_plan` / `get_fix_plan`: create and retrieve the evidence-based plan.
+- `provide_business_rule`: record the configured reviewer's confirmed business rule for a `needs_input` plan.
 - `approve_fix_plan`: record the configured reviewer's plan decision.
-- `modify_code`: modify code in a manager-owned worktree after plan approval.
+- `modify_code` / `get_code_change`: modify code in a manager-owned worktree after plan approval and retrieve the latest code change report/diff SHA256.
 - `run_regression_tests` / `get_test_report`: run and retrieve Phase 3 checks.
 - `approve_final_changes`: record final approval tied to the exact diff SHA256.
 - `apply_approved_changes`: apply the approved worktree patch to its original repository.
@@ -28,7 +29,7 @@ There is no separate `analyze_repository` MCP tool in the current server. Reposi
 3. Review the actual Root Cause Report. Use `get_root_cause_report` if needed.
 4. Call `create_worktree` using the target repository and bug ID. Preserve the returned `worktree_path`, branch and base commit.
 5. Call `create_fix_plan` with the bug ID and returned managed worktree path. Retrieve full details with `get_fix_plan` if needed.
-6. Present plan, affected files and risks. Wait for explicit user approval before `approve_fix_plan`.
+6. If the plan returns `status: "needs_input"` for a missing business rule, collect the confirmed rule from the user and call `provide_business_rule` (producing a new `plan_version`). Present plan, affected files and risks. Wait for explicit user approval before `approve_fix_plan`.
 7. After a successful plan approval, call `modify_code`, then `run_regression_tests`.
 8. Inspect the actual diff and test report. Report passed, failed and skipped checks accurately. Do not treat skipped checks as passed.
 9. Present changed files, diff SHA256, test outcomes and limitations. Wait for explicit final approval.

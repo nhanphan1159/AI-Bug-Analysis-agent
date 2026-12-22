@@ -193,7 +193,6 @@ Only manager-owned, Git-registered paths can be removed. Review and preserve
 local changes before cleanup; normal workflow cleanup must not force-remove a
 dirty worktree.
 
-
 ## M2: evidence-based fix plans
 
 Phase 1 returns a `BugAnalysisReport`; Phase 2 returns that report extended with
@@ -392,15 +391,16 @@ The current typed tools are:
 
 - `analyze_bug` and `get_root_cause_report`: Phase 1 analysis and persisted report retrieval.
 - `create_worktree` and `cleanup_worktree`: manager-owned worktree lifecycle.
-- `create_fix_plan` and `get_fix_plan`: Phase 3 planning and retrieval.
+- `create_fix_plan`, `get_fix_plan`, and `provide_business_rule`: Phase 3 planning, retrieval, and human business-rule confirmation.
 - `approve_fix_plan` and `approve_final_changes`: persisted human decisions.
-- `modify_code`, `run_regression_tests`, and `get_test_report`: Phase 3 modification and test workflow.
+- `modify_code`, `get_code_change`, `run_regression_tests`, and `get_test_report`: Phase 3 modification, diff retrieval, and test workflow.
 - `apply_approved_changes`: apply the exact final-approved patch to the original repository.
 - `get_bug_workflow_status`: retrieve persisted workflow status.
 - `create_pull_request`: separate publication operation; invoke only when explicitly requested.
 
 The `analyze_bug` tool requires `bug_id`, `title`, `description`,
-`repo_path`, and `video_path`. The current MCP contract accepts a local MP4
+`repo_path`, and `video_path`, and accepts an optional `business_rule`. The
+current MCP contract accepts a local MP4
 path, not a browser URL or uploaded video payload. Both repository and video
 paths must be inside `MCP_ALLOWED_REPO_ROOTS`; MP4 files are limited to 100 MiB.
 
@@ -428,7 +428,7 @@ export MCP_PORT=8001
 python -m app.mcp_server
 ```
 
-Connect an MCP client to `http://127.0.0.1:8001/mcp` using
+Connect an MCP client to `http://127.0.0.1:8000/mcp` using
 `Authorization: Bearer <MCP_AUTH_TOKEN>`. The server validates every tool
 input, returns a typed `{success, data, error}` result, and does not expose
 arbitrary shell commands or unrestricted filesystem access. See the [MCP
@@ -566,29 +566,29 @@ after assessing workflow writes since that backup.
 
 ## Architecture
 
-| Layer | Location | Responsibility |
-|---|---|---|
-| API | `app/api/bug_routes.py` | Versioned multipart endpoints, upload limits, cleanup, HTTP errors |
-| Backlog API | `app/api/backlog_routes.py`, `app/integrations/backlog.py` | Read-only Backlog retrieval, bounded downloads, Phase 1 input mapping and deduplication |
-| GitHub integration | `app/integrations/github.py`, `app/services/pull_request_workflow.py` | Allowlisted GitHub REST API, approved feature-branch publication, PR and CI |
-| MCP | `app/mcp_server.py`, `app/schemas/mcp.py` | Typed MCP tools over stdio or bearer-protected Streamable HTTP |
-| Fix API | `app/api/fix_routes.py` | Create and safely clean up managed Git worktrees |
-| Fix planning API | `app/api/fix_plan_routes.py` | Generate evidence-validated plans from Root Cause Reports |
-| Phase 3 API | `app/api/phase3_routes.py` | Apply changes, run checks, record approvals and report workflow status |
-| Orchestration | `app/workflows/bug_workflow.py`, `app/agents/bug_agent.py` | Durable LangGraph workflow plus Phase 1 analysis/enrichment |
-| Prompts | `app/agents/prompts.py` | Trusted instructions separate from JSON-encoded untrusted data |
-| LLM | `app/services/llm_service.py` | Typed `AnalysisLLM` protocol; LiteLLM adapter for Gemini/OpenAI |
-| Video | `app/services/video_service.py` | FFprobe metadata, FFmpeg JPEG extraction with timestamps |
-| Repository | `app/services/repository_service.py` | Read-only Git inventory or bounded source-folder walk and framework detection |
-| Search | `app/tools/code_search.py` | Bounded lexical ranking and match-centered excerpts |
-| Schemas | `app/schemas/bug_report.py`, `app/schemas/workflow.py` | Pydantic inputs to services, workflow state and validated provider outputs |
-| Phase 2 scanner/parser | `app/services/repository_scanner.py`, `app/services/tree_sitter_parser.py` | Bounded inventory and local structural extraction |
-| Phase 2 retrieval/context | `app/services/code_intelligence.py`, `app/services/context_builder.py` | Relevance ranking and strict character-budgeted LLM context |
-| Git worktrees | `app/services/git_service.py`, `app/services/worktree_service.py` | Validated Git operations, isolated worktrees, ownership and safe cleanup |
-| Fix planning | `app/agents/fix_planning_agent.py`, `app/schemas/fix_plan.py` | Read-only source verification, business-rule gates and versioned plans |
-| Code changes | `app/agents/code_modification_agent.py` | Apply validated exact-text edits only in approved managed worktrees |
-| Testing | `app/agents/testing_agent.py` | Detect configured checks, run bounded commands and report truthful outcomes |
-| Approval | `app/agents/approval_agent.py` | Preserve reviewer decisions tied to plan/diff/test hashes |
+| Layer                     | Location                                                                   | Responsibility                                                                          |
+| ------------------------- | -------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| API                       | `app/api/bug_routes.py`                                                    | Versioned multipart endpoints, upload limits, cleanup, HTTP errors                      |
+| Backlog API               | `app/api/backlog_routes.py`, `app/integrations/backlog.py`                 | Read-only Backlog retrieval, bounded downloads, Phase 1 input mapping and deduplication |
+| GitHub integration        | `app/integrations/github.py`, `app/services/pull_request_workflow.py`      | Allowlisted GitHub REST API, approved feature-branch publication, PR and CI             |
+| MCP                       | `app/mcp_server.py`, `app/schemas/mcp.py`                                  | Typed MCP tools over stdio or bearer-protected Streamable HTTP                          |
+| Fix API                   | `app/api/fix_routes.py`                                                    | Create and safely clean up managed Git worktrees                                        |
+| Fix planning API          | `app/api/fix_plan_routes.py`                                               | Generate evidence-validated plans from Root Cause Reports                               |
+| Phase 3 API               | `app/api/phase3_routes.py`                                                 | Apply changes, run checks, record approvals and report workflow status                  |
+| Orchestration             | `app/workflows/bug_workflow.py`, `app/agents/bug_agent.py`                 | Durable LangGraph workflow plus Phase 1 analysis/enrichment                             |
+| Prompts                   | `app/agents/prompts.py`                                                    | Trusted instructions separate from JSON-encoded untrusted data                          |
+| LLM                       | `app/services/llm_service.py`                                              | Typed `AnalysisLLM` protocol; LiteLLM adapter for Gemini/OpenAI                         |
+| Video                     | `app/services/video_service.py`                                            | FFprobe metadata, FFmpeg JPEG extraction with timestamps                                |
+| Repository                | `app/services/repository_service.py`                                       | Read-only Git inventory or bounded source-folder walk and framework detection           |
+| Search                    | `app/tools/code_search.py`                                                 | Bounded lexical ranking and match-centered excerpts                                     |
+| Schemas                   | `app/schemas/bug_report.py`, `app/schemas/workflow.py`                     | Pydantic inputs to services, workflow state and validated provider outputs              |
+| Phase 2 scanner/parser    | `app/services/repository_scanner.py`, `app/services/tree_sitter_parser.py` | Bounded inventory and local structural extraction                                       |
+| Phase 2 retrieval/context | `app/services/code_intelligence.py`, `app/services/context_builder.py`     | Relevance ranking and strict character-budgeted LLM context                             |
+| Git worktrees             | `app/services/git_service.py`, `app/services/worktree_service.py`          | Validated Git operations, isolated worktrees, ownership and safe cleanup                |
+| Fix planning              | `app/agents/fix_planning_agent.py`, `app/schemas/fix_plan.py`              | Read-only source verification, business-rule gates and versioned plans                  |
+| Code changes              | `app/agents/code_modification_agent.py`                                    | Apply validated exact-text edits only in approved managed worktrees                     |
+| Testing                   | `app/agents/testing_agent.py`                                              | Detect configured checks, run bounded commands and report truthful outcomes             |
+| Approval                  | `app/agents/approval_agent.py`                                             | Preserve reviewer decisions tied to plan/diff/test hashes                               |
 
 1. Validate the local source folder before calling the provider.
 2. Sample evenly across the recording, including the first and last decodable
@@ -613,46 +613,46 @@ Uploads use unique request directories and are deleted on success or failure.
 
 ## Limits and errors
 
-| Environment variable | Default | Meaning |
-|---|---:|---|
-| `MAX_VIDEO_FRAMES` | 8 | Uniform samples, 2-24 |
-| `MAX_VIDEO_SECONDS` | 600 | Maximum recording duration |
-| `MAX_SOURCE_FILES` | 10 | Maximum excerpts sent to the model |
-| `MAX_FILE_CHARS` | 6000 | Maximum characters per excerpt |
-| `MAX_SCAN_FILES` | 5000 | Maximum eligible source files scanned |
-| `MAX_FILE_BYTES` | 512000 | Skip larger local files |
-| `MAX_CONTEXT_CHARS` | 30000 | Maximum serialized v2 context sent to the LLM (5,000-100,000) |
-| `LLM_TIMEOUT` | 120 | Timeout per provider call, seconds; retries HTTP 503 up to twice (1s, 2s backoff) |
-| `WORKSPACE_DIR` | `workspace` | Temporary-upload parent directory |
-| `WORKTREE_ROOT` | `~/.ai-bug-analysis-agent/worktrees` | External root for managed fix worktrees and ownership records |
-| `BACKLOG_BASE_URL` | unset | HTTPS URL of the Backlog space |
-| `BACKLOG_API_KEY` | unset | Backlog API key; sent using the `Backlog-API-Key` header |
-| `BACKLOG_TIMEOUT_SECONDS` | 15 | Timeout for each Backlog API request |
-| `BACKLOG_MAX_RETRIES` | 3 | Bounded retries for safe Backlog GET requests |
-| `BACKLOG_MAX_COMMENT_PAGES` | 50 | Maximum comment pages fetched for one issue |
-| `BACKLOG_MAX_ATTACHMENT_BYTES` | 20971520 | Maximum attachment download size (20 MiB) |
-| `GITHUB_API_URL` | `https://api.github.com` | GitHub REST API root (supports GitHub Enterprise API roots) |
-| `GITHUB_TOKEN` | unset | Fine-grained token sent as a bearer token |
-| `GITHUB_ALLOWED_REPOSITORIES` | unset | Comma-separated `owner/repository` allowlist |
-| `GITHUB_TIMEOUT_SECONDS` | 15 | Timeout for each GitHub API request |
-| `GITHUB_MAX_RETRIES` | 3 | Bounded retries for safe GitHub GET requests |
-| `GITHUB_COMMIT_NAME` | `AI Bug Analysis Agent` | Author and committer identity for approved feature commits |
-| `GITHUB_COMMIT_EMAIL` | `ai-bug-analysis-agent@users.noreply.github.com` | Email for approved feature commits |
-| `MCP_TRANSPORT` | `stdio` | `stdio` or `streamable-http` |
-| `MCP_HOST` | `127.0.0.1` | MCP HTTP bind address |
-| `MCP_PORT` | 8001 | MCP HTTP bind port |
-| `MCP_AUTH_TOKEN` | unset | Required bearer token for Streamable HTTP and sensitive operations |
-| `MCP_ALLOW_LOCAL_SENSITIVE_TOOLS` | false | Explicitly enable sensitive tools for trusted stdio clients |
-| `MCP_REVIEWER_ID` | unset | Server-configured identity used by MCP approval tools |
-| `MCP_ALLOWED_REPO_ROOTS` | unset | Comma-separated local roots allowed for MCP analysis inputs |
-| `WORKFLOW_CHECKPOINTER` | `sqlite` | `sqlite` locally or `postgres` for durable production workflows |
-| `WORKFLOW_DATABASE_URL` | unset | PostgreSQL connection URL required for the production checkpointer |
-| `WORKFLOW_SQLITE_PATH` | `workspace/workflows.sqlite` | Persistent local SQLite checkpoint file |
-| `WORKFLOW_REVIEWER_ID` | unset | Server-configured identity used for workflow human decisions |
-| `WORKFLOW_APPROVAL_TOKEN` | unset | Bearer token required for workflow resume and PR publication |
-| `APP_ENV` | `development` | Use `production` to enforce durable PostgreSQL and required production credentials |
-| `SENTRY_DSN` | unset | Optional privacy-scrubbed error monitoring DSN |
-| `*_FILE` secret paths | unset | Read supported secret values from mounted files instead of environment values |
+| Environment variable              |                                          Default | Meaning                                                                            |
+| --------------------------------- | -----------------------------------------------: | ---------------------------------------------------------------------------------- |
+| `MAX_VIDEO_FRAMES`                |                                                8 | Uniform samples, 2-24                                                              |
+| `MAX_VIDEO_SECONDS`               |                                              600 | Maximum recording duration                                                         |
+| `MAX_SOURCE_FILES`                |                                               10 | Maximum excerpts sent to the model                                                 |
+| `MAX_FILE_CHARS`                  |                                             6000 | Maximum characters per excerpt                                                     |
+| `MAX_SCAN_FILES`                  |                                             5000 | Maximum eligible source files scanned                                              |
+| `MAX_FILE_BYTES`                  |                                           512000 | Skip larger local files                                                            |
+| `MAX_CONTEXT_CHARS`               |                                            30000 | Maximum serialized v2 context sent to the LLM (5,000-100,000)                      |
+| `LLM_TIMEOUT`                     |                                              120 | Timeout per provider call, seconds; retries HTTP 503 up to twice (1s, 2s backoff)  |
+| `WORKSPACE_DIR`                   |                                      `workspace` | Temporary-upload parent directory                                                  |
+| `WORKTREE_ROOT`                   |             `~/.ai-bug-analysis-agent/worktrees` | External root for managed fix worktrees and ownership records                      |
+| `BACKLOG_BASE_URL`                |                                            unset | HTTPS URL of the Backlog space                                                     |
+| `BACKLOG_API_KEY`                 |                                            unset | Backlog API key; sent using the `Backlog-API-Key` header                           |
+| `BACKLOG_TIMEOUT_SECONDS`         |                                               15 | Timeout for each Backlog API request                                               |
+| `BACKLOG_MAX_RETRIES`             |                                                3 | Bounded retries for safe Backlog GET requests                                      |
+| `BACKLOG_MAX_COMMENT_PAGES`       |                                               50 | Maximum comment pages fetched for one issue                                        |
+| `BACKLOG_MAX_ATTACHMENT_BYTES`    |                                         20971520 | Maximum attachment download size (20 MiB)                                          |
+| `GITHUB_API_URL`                  |                         `https://api.github.com` | GitHub REST API root (supports GitHub Enterprise API roots)                        |
+| `GITHUB_TOKEN`                    |                                            unset | Fine-grained token sent as a bearer token                                          |
+| `GITHUB_ALLOWED_REPOSITORIES`     |                                            unset | Comma-separated `owner/repository` allowlist                                       |
+| `GITHUB_TIMEOUT_SECONDS`          |                                               15 | Timeout for each GitHub API request                                                |
+| `GITHUB_MAX_RETRIES`              |                                                3 | Bounded retries for safe GitHub GET requests                                       |
+| `GITHUB_COMMIT_NAME`              |                          `AI Bug Analysis Agent` | Author and committer identity for approved feature commits                         |
+| `GITHUB_COMMIT_EMAIL`             | `ai-bug-analysis-agent@users.noreply.github.com` | Email for approved feature commits                                                 |
+| `MCP_TRANSPORT`                   |                                          `stdio` | `stdio` or `streamable-http`                                                       |
+| `MCP_HOST`                        |                                      `127.0.0.1` | MCP HTTP bind address                                                              |
+| `MCP_PORT`                        |                                             8001 | MCP HTTP bind port                                                                 |
+| `MCP_AUTH_TOKEN`                  |                                            unset | Required bearer token for Streamable HTTP and sensitive operations                 |
+| `MCP_ALLOW_LOCAL_SENSITIVE_TOOLS` |                                            false | Explicitly enable sensitive tools for trusted stdio clients                        |
+| `MCP_REVIEWER_ID`                 |                                            unset | Server-configured identity used by MCP approval tools                              |
+| `MCP_ALLOWED_REPO_ROOTS`          |                                            unset | Comma-separated local roots allowed for MCP analysis inputs                        |
+| `WORKFLOW_CHECKPOINTER`           |                                         `sqlite` | `sqlite` locally or `postgres` for durable production workflows                    |
+| `WORKFLOW_DATABASE_URL`           |                                            unset | PostgreSQL connection URL required for the production checkpointer                 |
+| `WORKFLOW_SQLITE_PATH`            |                     `workspace/workflows.sqlite` | Persistent local SQLite checkpoint file                                            |
+| `WORKFLOW_REVIEWER_ID`            |                                            unset | Server-configured identity used for workflow human decisions                       |
+| `WORKFLOW_APPROVAL_TOKEN`         |                                            unset | Bearer token required for workflow resume and PR publication                       |
+| `APP_ENV`                         |                                    `development` | Use `production` to enforce durable PostgreSQL and required production credentials |
+| `SENTRY_DSN`                      |                                            unset | Optional privacy-scrubbed error monitoring DSN                                     |
+| `*_FILE` secret paths             |                                            unset | Read supported secret values from mounted files instead of environment values      |
 
 The upload limit is 100 MiB. Title/description limits are 500/20,000 characters.
 Git commands time out after 15 seconds; each media command after 30 seconds.
@@ -705,8 +705,8 @@ No live provider result is included or claimed.
   narrative evidence and causal reasoning still require human review. Confidence
   is not proof. Reports should distinguish observed facts from hypotheses.
 - The target repository should remain stable during analysis; this MVP does not
- create an immutable snapshot. Root Cause Reports remain caller-provided, while
- generated Fix Plans are persisted under `workspace/fix-plans/`.
+  create an immutable snapshot. Root Cause Reports remain caller-provided, while
+  generated Fix Plans are persisted under `workspace/fix-plans/`.
 - Worktree operations leave original checked-out files and branch unchanged, but
   Git updates its shared administrative metadata to register the new worktree
   and branch.

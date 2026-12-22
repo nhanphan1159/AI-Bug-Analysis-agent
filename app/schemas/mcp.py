@@ -34,6 +34,14 @@ class MCPAnalyzeBugRequest(StrictModel):
     description: str = Field(min_length=1, max_length=20000, pattern=r"\S")
     repo_path: str = Field(min_length=1, max_length=4096)
     video_path: str = Field(min_length=1, max_length=4096)
+    business_rule: str | None = Field(default=None, max_length=4000, pattern=r"\S")
+
+
+class MCPProvideBusinessRuleRequest(StrictModel):
+    bug_id: str = Field(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+    plan_id: str = Field(min_length=1, max_length=100)
+    rule: str = Field(min_length=1, max_length=4000, pattern=r"\S")
+    test_only: bool = False
 
 
 class MCPWorktreeRequest(StrictModel):

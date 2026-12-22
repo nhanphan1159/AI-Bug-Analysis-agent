@@ -1,15 +1,18 @@
 {
+  "inputs": [
+    {
+      "id": "mcpAuthToken",
+      "type": "promptString",
+      "description": "Bearer token matching MCP_AUTH_TOKEN for the local HTTP MCP server",
+      "password": true
+    }
+  ],
   "servers": {
     "ai-bug-analysis-agent": {
-      "type": "stdio",
-      "command": "${workspaceFolder}/.venv/bin/python",
-      "args": ["-m", "app.mcp_server"],
-      "cwd": "${workspaceFolder}",
-      "env": {
-        "MCP_TRANSPORT": "stdio",
-        "MCP_ALLOWED_REPO_ROOTS": "${workspaceFolder}/..,${userHome}/Desktop/Evidence",
-        "MCP_ALLOW_LOCAL_SENSITIVE_TOOLS": "true",
-        "MCP_REVIEWER_ID": "local-operator"
+      "type": "http",
+      "url": "http://127.0.0.1:8000/mcp",
+      "headers": {
+        "Authorization": "Bearer ${input:mcpAuthToken}"
       }
     }
   }
