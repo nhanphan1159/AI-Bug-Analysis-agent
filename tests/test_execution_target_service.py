@@ -2,7 +2,7 @@ from pathlib import Path
 import subprocess
 
 import pytest
-from git.exc import InvalidGitRepositoryError
+from app.services.git_service import InvalidGitRepositoryError
 from fastapi.testclient import TestClient
 
 from app.api import execution_target_routes
