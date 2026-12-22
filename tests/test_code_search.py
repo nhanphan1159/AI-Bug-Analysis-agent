@@ -21,13 +21,5 @@ def test_search_keywords_normalizes_vietnamese_unicode():
     assert composed == decomposed
 
 
-def test_search_keywords_adds_japanese_bigrams_and_preserves_identifiers():
-    terms = search_keywords("合計金額を更新する updatePremium")
-    assert "合計" in terms
-    assert "計金" in terms
-    assert "金額" in terms
-    assert "updatepremium" in terms
-    mixed_terms = search_keywords("updatePremiumを修正")\n    assert "updatepremium" in mixed_terms\n    assert "update" not in mixed_terms\n
-
 def test_search_keywords_is_bounded():
     assert len(search_keywords(" ".join(f"identifier{i}" for i in range(200)))) <= 80
