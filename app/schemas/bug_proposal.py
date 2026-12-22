@@ -20,7 +20,7 @@ class AppliedCodeChanges(StrictModel):
 
 class HumanReview(StrictModel):
     status: Literal[
-        "awaiting_final_approval", "blocked", "needs_input", "not_ready"
+        "awaiting_final_approval", "awaiting_plan_approval", "blocked", "needs_input", "not_ready"
     ]
     worktree_path: str
     diff_sha256: str | None = None
