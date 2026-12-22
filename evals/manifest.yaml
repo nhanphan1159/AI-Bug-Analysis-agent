@@ -1,0 +1,15 @@
+# Evaluation dataset manifest
+# Add one record per reproducible bug. Do not commit private repositories, videos,
+# credentials, or customer data. Use repository URLs/commit hashes only when public
+# or explicitly approved for evaluation.
+version: 1
+cases: []
+# Example schema (uncomment and replace with verified values):
+# cases:
+#   - id: example-bug
+#     repository: https://github.com/org/repository
+#     pre_fix_commit: 40-character-git-sha
+#     ticket: "Issue URL or approved ticket identifier"
+#     video: "relative/path/to/approved-video.mp4"
+#     correct_files:
+#       - src/path/to/file.tsx
