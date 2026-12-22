@@ -287,6 +287,9 @@ def test_business_rule_reaches_analysis_prompt_report_and_planner(client, reposi
         planner.report.model_dump_json()
     ).business_rule == rule
     assert response.json()["fix_plan"]["status"] == "needs_input"
+    assert response.json()["code_changes"]["status"] == "not_applied"
+    assert response.json()["test_report"] is None
+    assert "stage=plan" in response.json()["human_review"]["next_step"]
 
 
 def test_v2_analysis_adds_bounded_repository_intelligence(client, repository, mp4):
