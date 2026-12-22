@@ -287,7 +287,7 @@ def test_business_rule_reaches_analysis_prompt_report_and_planner(client, reposi
         planner.report.model_dump_json()
     ).business_rule == rule
     assert response.json()["fix_plan"]["status"] == "needs_input"
-    assert response.json()["code_changes"]["status"] == "not_applied"
+    assert response.json()["code_changes"]["status"] == "needs_input"
     assert response.json()["test_report"] is None
 
 
