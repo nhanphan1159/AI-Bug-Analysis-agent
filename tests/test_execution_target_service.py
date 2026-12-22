@@ -2,6 +2,7 @@ from pathlib import Path
 import subprocess
 
 import pytest
+from git.exc import InvalidGitRepositoryError
 from fastapi.testclient import TestClient
 
 from app.api import execution_target_routes
@@ -67,7 +68,7 @@ def test_rejects_detached_head(tmp_path):
 def test_empty_allowlist_denies_all_repositories(tmp_path):
     repo = make_repo(tmp_path / "repo")
     service = ExecutionTargetService(allowed_repo_roots="")
-    with pytest.raises(Exception):
+    with pytest.raises(InvalidGitRepositoryError):
         service.inspect_direct_branch("bug-123", repo)
 
 
