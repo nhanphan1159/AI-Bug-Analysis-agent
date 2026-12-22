@@ -216,29 +216,14 @@ async def analyze_bug(
         test_report = None
         if plan.business_rule_validation.status == "verified":
             if plan.status == "awaiting_human_review":
-                change = await run_in_threadpool(
-                    code_agent.modify,
-                    bug_id,
-                    plan.plan_id,
-                    worktree["worktree_path"],
-                    False,
-                )
                 code_changes = AppliedCodeChanges(
-                    status="applied",
-                    applied_in_worktree=True,
-                    code_change_id=change.code_change_id,
-                    summary=change.summary,
-                    changed_files=[item.file_path for item in change.changed_files],
-                    diff=change.diff,
-                    diff_sha256=change.diff_sha256,
-                    note="Applied only in the isolated worktree; the source repository is unchanged.",
-                )
-                test_report = await run_in_threadpool(
-                    tester.run,
-                    bug_id,
-                    plan.plan_id,
-                    worktree["worktree_path"],
-                    False,
+                    status="not_applied",
+                    summary="Fix plan is ready for human approval; no code has been modified.",
+                    note=(
+                        "Review the fix plan, then POST /api/fixes/approvals "
+                        "(stage=plan, decision=approved). After approval, use "
+                        "POST /api/fixes/code-modifications and POST /api/fixes/tests/run."
+                    ),
                 )
             else:
                 code_changes = AppliedCodeChanges(
