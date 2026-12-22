@@ -432,7 +432,7 @@ or below one configured root. `API_PROTECTED_BRANCHES` defaults to
 
 ```sh
 curl --fail-with-body http://127.0.0.1:8000/api/fixes/execution-targets/inspect \
-  -H 'Authorization: Bearer '\"$WORKFLOW_APPROVAL_TOKEN\" \
+  -H "Authorization: Bearer $WORKFLOW_APPROVAL_TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"mode":"direct_branch","bug_id":"bug-123","repo_path":"/absolute/path/to/trusted-checkouts/project"}'
 ```
