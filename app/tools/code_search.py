@@ -1,4 +1,5 @@
 import re
+import unicodedata
 from pathlib import Path
 
 from app.schemas.bug_report import SourceSnippet
@@ -7,14 +8,27 @@ from app.schemas.bug_report import SourceSnippet
 STOP_WORDS = {
     "the", "and", "for", "this", "that", "with", "from", "when", "then",
     "does", "not", "are", "was", "bug", "should", "after", "before", "into",
+    "va", "la", "cua", "cho", "voi", "trong", "tren", "duoi", "mot", "nhung",
+    "cac", "khi", "thi", "da", "se", "duoc", "khong", "nay", "do", "tu",
 }
 
 
 def search_keywords(text: str) -> list[str]:
+    normalized = unicodedata.normalize("NFC", text)
+    terms: list[str] = []
+    terms.extend(
+        token.lower()
+        for token in re.findall(r"[A-Za-z_$][A-Za-z0-9_$]{1,63}", normalized)
+    )
+    words = re.findall(r"[^\\W\\d_][\\w]{1,63}", normalized, flags=re.UNICODE)
+    terms.extend(word.casefold() for word in words)
+    for run in re.findall(r"[\\u3040-\\u30ff\\u3400-\\u4dbf\\u4e00-\\u9fff]+", normalized):
+        terms.extend(run[index:index + 2] for index in range(max(0, len(run) - 1)))
+        if len(run) == 1:
+            terms.append(run)
     return list(dict.fromkeys(
-        word.lower()
-        for word in re.findall(r"[a-zA-Z_][a-zA-Z0-9_]{2,63}", text)
-        if word.lower() not in STOP_WORDS
+        term for term in terms
+        if term.casefold() not in STOP_WORDS and len(term) >= 2
     ))[:80]
 
 
