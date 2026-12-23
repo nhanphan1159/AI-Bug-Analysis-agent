@@ -20,11 +20,11 @@ def main() -> int:
     if not video.is_file() or video.suffix.lower() != ".mp4":
         parser.error("--video must point to an existing MP4")
     if not repo.is_dir():
-        parser.error("--repo must point to a local Git repository root")
+        parser.error("--repo must point to a local source folder")
     try:
         with video.open("rb") as stream:
             response = httpx.post(
-                "http://127.0.0.1:8000/api/bugs/analyze",
+                "http://127.0.0.1:8000/api/v2/bugs/analyze",
                 data={"title": args.title, "description": args.description, "repo_path": str(repo)},
                 files={"video": (video.name, stream, "video/mp4")},
                 timeout=600,

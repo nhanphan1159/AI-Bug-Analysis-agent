@@ -513,7 +513,14 @@ class WorkflowNodes:
     def pull_request(self, state: BugWorkflowState) -> dict[str, Any]:
         from app.schemas.github import CreatePullRequestRequest
 
-        report = PullRequestService(self.config).create_pull_request(
+        report = PullRequestService(
+            self.config,
+            backlog=(
+                BacklogIntegrationService(self.config)
+                if state.get("backlog_issue_id_or_key")
+                else None
+            ),
+        ).create_pull_request(
             CreatePullRequestRequest(
                 bug_id=state["bug_id"],
                 plan_id=state["fix_plan"]["plan_id"],
@@ -551,6 +558,7 @@ class WorkflowNodes:
         return {
             "ci_status": status.model_dump(mode="json"),
             "status": workflow_status,
+            "paused_for": "ci_pending" if status.state == "pending" else None,
             "current_step": "ci_monitor",
             "history": [_event("ci_monitor", status.state)],
         }
@@ -609,6 +617,16 @@ def build_bug_workflow_graph(nodes: WorkflowNodes, checkpointer: Any):
         ),
     )
     builder.add_node("ci_monitor", nodes.ci_monitor)
+
+    def ci_wait(state: BugWorkflowState) -> dict[str, Any]:
+        interrupt({
+            "kind": "ci_pending",
+            "workflow_id": state["workflow_id"],
+            "bug_id": state["bug_id"],
+        })
+        return {}
+
+    builder.add_node("ci_wait", ci_wait)
 
     builder.add_conditional_edges(
         START,
@@ -683,7 +701,12 @@ def build_bug_workflow_graph(nodes: WorkflowNodes, checkpointer: Any):
         {"pull_request": "pull_request", "end": END},
     )
     builder.add_edge("pull_request", "ci_monitor")
-    builder.add_edge("ci_monitor", END)
+    builder.add_conditional_edges(
+        "ci_monitor",
+        lambda state: "wait" if state.get("status") == "ci_pending" else "end",
+        {"wait": "ci_wait", "end": END},
+    )
+    builder.add_edge("ci_wait", "ci_monitor")
     return builder.compile(checkpointer=checkpointer)
 
 
@@ -887,6 +910,16 @@ class BugWorkflowService:
             if not request.rule or request.decision is not None:
                 raise WorkflowResumeError(
                     "A business-rule response is required for this pause"
+                )
+        elif pending == "ci_pending":
+            if (
+                request.rule is not None
+                or request.decision is not None
+                or request.test_only
+                or request.comments
+            ):
+                raise WorkflowResumeError(
+                    "CI refresh does not accept a human decision"
                 )
         elif pending in {"plan_approval", "final_approval"}:
             if request.decision is None or request.rule is not None:

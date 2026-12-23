@@ -11,6 +11,7 @@ from app.agents.code_modification_agent import (
     CodeModificationError,
 )
 from app.agents.testing_agent import TestRunnerError, TestingAgent
+from app.api.auth import require_workflow_operator
 from app.config import settings
 from app.errors import ProviderError
 from app.schemas.phase3 import (
@@ -175,7 +176,13 @@ async def get_latest_test_report(
 async def record_approval(
     request: ApprovalDecisionRequest,
     agent: Annotated[ApprovalAgent, Depends(get_approval_agent)],
+    _operator: Annotated[None, Depends(require_workflow_operator)],
 ) -> ApprovalRecord:
+    reviewer = settings.workflow_reviewer_id.strip()
+    if not reviewer:
+        raise HTTPException(status_code=503, detail="Workflow reviewer is not configured")
+    if request.reviewer != reviewer:
+        raise HTTPException(status_code=403, detail="Approval reviewer is not authorized")
     try:
         return await run_in_threadpool(agent.record_decision, request)
     except (ApprovalError, InvalidWorkflowTransition) as exc:

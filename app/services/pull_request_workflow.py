@@ -513,20 +513,119 @@ class PullRequestService:
                         raise PullRequestWorkflowError(
                             "Committed GitHub file content differs from the approved report"
                         )
-                    client._create_branch_ref(
-                        request.repository, branch_name, commit_sha
-                    )
+                    recovering = False
+                    try:
+                        branch_result = client._create_branch_ref(
+                            request.repository, branch_name, commit_sha
+                        )
+                        # The client returns branch metadata (rather than a new
+                        # git ref) when an identical branch already exists.
+                        recovering = (
+                            isinstance(branch_result, dict)
+                            and isinstance(branch_result.get("commit"), dict)
+                            and branch_result["commit"].get("sha") == commit_sha
+                        )
+                    except GitHubAPIError as branch_error:
+                        # The previous attempt may have published the branch but
+                        # failed before persisting the local PR artifact.
+                        try:
+                            remote_branch = client.get_branch(
+                                request.repository, branch_name
+                            )
+                        except GitHubAPIError:
+                            raise branch_error
+                        remote_sha = (
+                            remote_branch.get("commit", {}).get("sha")
+                            if isinstance(remote_branch.get("commit"), dict)
+                            else None
+                        )
+                        if not isinstance(remote_sha, str) or not _SHA.fullmatch(remote_sha):
+                            raise PullRequestWorkflowError(
+                                "Cannot verify the remote branch commit"
+                            ) from branch_error
+                        remote_commit = client.get_commit(request.repository, remote_sha)
+                        remote_data = remote_commit.get("commit")
+                        remote_tree = (
+                            remote_data.get("tree")
+                            if isinstance(remote_data, dict) else None
+                        )
+                        remote_parents = remote_commit.get("parents")
+                        if (
+                            not isinstance(remote_tree, dict)
+                            or remote_tree.get("sha") != tree_sha
+                            or not isinstance(remote_parents, list)
+                            or len(remote_parents) != 1
+                            or not isinstance(remote_parents[0], dict)
+                            or remote_parents[0].get("sha") != base_sha
+                        ):
+                            raise PullRequestWorkflowError(
+                                "Existing remote branch does not match the approved commit"
+                            ) from branch_error
+                        remote_comparison = client.compare_commits(
+                            request.repository, base_sha, remote_sha
+                        )
+                        remote_files = remote_comparison.get("files")
+                        if (
+                            not isinstance(remote_files, list)
+                            or len(remote_files) != len(blob_shas)
+                            or any(
+                                not isinstance(item, dict)
+                                or item.get("filename") not in blob_shas
+                                or item.get("sha") != blob_shas[item["filename"]]
+                                for item in remote_files
+                            )
+                        ):
+                            raise PullRequestWorkflowError(
+                                "Existing remote branch differs from the approved files"
+                            ) from branch_error
+                        commit_sha = remote_sha
+                        recovering = True
 
                     description = self._pull_request_description(
                         plan, change, tests, issue
                     )
-                    pull_request = client.create_pull_request(
-                        request.repository,
-                        title=f"Fix: {plan.bug_id}",
-                        body=description,
-                        head=branch_name,
-                        base=request.base_branch,
+                    existing_prs = (
+                        client.list_pull_requests(
+                            request.repository,
+                            state="all",
+                            head=f"{request.repository.split('/', 1)[0]}:{branch_name}",
+                            base=request.base_branch,
+                        )
+                        if recovering else []
                     )
+                    if len(existing_prs) > 1:
+                        raise PullRequestWorkflowError(
+                            "Multiple remote pull requests match the approved branch"
+                        )
+                    if existing_prs:
+                        pull_request = existing_prs[0]
+                        head = pull_request.get("head")
+                        base = pull_request.get("base")
+                        if (
+                            pull_request.get("state") != "open"
+                            or pull_request.get("title") != f"Fix: {plan.bug_id}"
+                            or pull_request.get("body") != description
+                            or not isinstance(head, dict)
+                            or head.get("ref") != branch_name
+                            or head.get("sha") != commit_sha
+                            or not isinstance(head.get("repo"), dict)
+                            or head["repo"].get("full_name") != request.repository
+                            or not isinstance(base, dict)
+                            or base.get("ref") != request.base_branch
+                            or not isinstance(base.get("repo"), dict)
+                            or base["repo"].get("full_name") != request.repository
+                        ):
+                            raise PullRequestWorkflowError(
+                                "Existing remote pull request does not match the approved request"
+                            )
+                    else:
+                        pull_request = client.create_pull_request(
+                            request.repository,
+                            title=f"Fix: {plan.bug_id}",
+                            body=description,
+                            head=branch_name,
+                            base=request.base_branch,
+                        )
                     ci_payload = client.get_ci_status(
                         request.repository, commit_sha
                     )

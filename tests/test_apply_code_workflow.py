@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 
 from app.agents.approval_agent import ApprovalAgent, ApprovalError
 from app.agents.code_modification_agent import CodeModificationAgent
@@ -657,6 +658,8 @@ def test_end_to_end_analyze_to_apply_workflow(tmp_path, monkeypatch):
     apply_service = ApplyCodeService(config, worktrees, approvals)
 
     monkeypatch.setattr(bug_routes, "settings", config)
+    monkeypatch.setattr(phase3_routes.settings, "workflow_approval_token", SecretStr("test-operator-token"))
+    monkeypatch.setattr(phase3_routes.settings, "workflow_reviewer_id", "qa-lead")
     monkeypatch.setattr(
         bug_routes,
         "validate_source_folder",
@@ -720,6 +723,7 @@ def test_end_to_end_analyze_to_apply_workflow(tmp_path, monkeypatch):
 
             plan_approval_resp = client.post(
                 "/api/fixes/approvals",
+                headers={"Authorization": "Bearer test-operator-token"},
                 json={
                     "bug_id": bug_id,
                     "plan_id": plan_id,
@@ -763,6 +767,7 @@ def test_end_to_end_analyze_to_apply_workflow(tmp_path, monkeypatch):
             # Step 2: Human Final Approval
             approval_resp = client.post(
                 "/api/fixes/approvals",
+                headers={"Authorization": "Bearer test-operator-token"},
                 json={
                     "bug_id": bug_id,
                     "plan_id": plan_id,
