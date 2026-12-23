@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 
 from app.agents.approval_agent import ApprovalAgent, ApprovalError
 from app.agents.code_modification_agent import (
@@ -1000,8 +1001,10 @@ def test_conflicting_plan_decision_is_rejected(phase3_context):
         )
 
 
-def test_phase3_api_completes_human_gated_workflow(phase3_context):
+def test_phase3_api_completes_human_gated_workflow(phase3_context, monkeypatch):
     context = phase3_context
+    monkeypatch.setattr(phase3_routes.settings, "workflow_approval_token", SecretStr("test-operator-token"))
+    monkeypatch.setattr(phase3_routes.settings, "workflow_reviewer_id", "api-reviewer")
     initial = context["initial_plan"]
     config = context["config"]
     worktrees = context["worktrees"]
@@ -1034,6 +1037,7 @@ def test_phase3_api_completes_human_gated_workflow(phase3_context):
 
             approved = client.post(
                 "/api/fixes/approvals",
+                headers={"Authorization": "Bearer test-operator-token"},
                 json={
                     "bug_id": "insurance-premium",
                     "plan_id": plan["plan_id"],
@@ -1069,13 +1073,14 @@ def test_phase3_api_completes_human_gated_workflow(phase3_context):
 
             final = client.post(
                 "/api/fixes/approvals",
+                headers={"Authorization": "Bearer test-operator-token"},
                 json={
                     "bug_id": "insurance-premium",
                     "plan_id": plan["plan_id"],
                     "plan_version": plan["plan_version"],
                     "stage": "final",
                     "decision": "approved",
-                    "reviewer": "api-final-reviewer",
+                    "reviewer": "api-reviewer",
                     "diff_sha256": changed.json()["diff_sha256"],
                 },
             )

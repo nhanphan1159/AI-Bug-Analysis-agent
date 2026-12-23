@@ -47,9 +47,29 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 
 Health: <http://127.0.0.1:8000/health>. Interactive API: <http://127.0.0.1:8000/docs>.
 
+### Local-only setup (no Docker)
+
+Use the Python server above. If you do not already have `.env`, copy
+`.env.local.example` to `.env` and fill in `AI_API_KEY` for your chosen
+`AI_MODEL`; do not overwrite an existing `.env`. The default workflow storage
+is local SQLite (`workspace/workflows.sqlite`), so there is **no need** to set
+`POSTGRES_PASSWORD`, `WORKFLOW_DATABASE_URL`, `MCP_AUTH_TOKEN`, or start
+PostgreSQL, a worker, or MCP. Check `/health` and `/ready` after starting the
+server; `/ready` should show `"workflow_storage":"sqlite"`.
+
+For analysis only, use `samples.demo` below with your recording and source
+folder. For planning/modification/testing, use a **clean local Git repository**
+and the `/api/bugs/analyze` and Phase 3 endpoints; changes stay in managed local
+worktrees. To record plan/final approvals or resume a workflow, set
+`WORKFLOW_REVIEWER_ID` and `WORKFLOW_APPROVAL_TOKEN`, then send the bearer token
+for approval/resume calls. A GitHub token and allowlist are needed **only** to
+publish a PR; Backlog credentials are needed **only** when using a Backlog issue.
+Running local does not remove those requirements if you choose those features.
+
 ## Working local demo
 
-With the server running, supply your own recording and Git repository:
+With the server running, supply your own recording and React/Vue source folder
+(a Git repository or a plain directory):
 
 ```sh
 python -m samples.demo \
@@ -59,11 +79,11 @@ python -m samples.demo \
   --repo /absolute/path/to/react-or-vue-repo
 ```
 
-The CLI prints the actual validated JSON report; it never substitutes a mock
-result. `--repo` accepts either a Git root or a plain source directory. Analysis
-can take several minutes. Equivalent multipart request. Unlike the analysis-only CLI, this endpoint
-also creates a managed worktree and an M2 fix-plan proposal in the same
-request:
+The CLI calls the analysis-only `/api/v2/bugs/analyze` endpoint and prints its
+actual validated JSON report; it never substitutes a mock result. `--repo`
+accepts either a Git root or a plain source directory. Analysis can take several
+minutes. To create a managed worktree and M2 fix-plan proposal in one request,
+use this separate Git-only endpoint with a clean Git repository:
 
 ```sh
 curl --fail-with-body http://127.0.0.1:8000/api/bugs/analyze \
@@ -74,7 +94,8 @@ curl --fail-with-body http://127.0.0.1:8000/api/bugs/analyze \
 ```
 
 The response retains the `BugAnalysisReport` fields at the top level and adds
-`bug_id`, `fix_plan` and `fix_plan_artifact_path`. The plan includes proposed
+`bug_id`, `fix_plan`, `fix_plan_artifact_path`, `code_changes`, `test_report`,
+`human_review`, `test_cases`, and `fix_summary`. The plan includes proposed
 files and changes, evidence, tests, uncertainties and a status. This endpoint
 requires a clean Git repository because it creates a managed worktree. It
 does not apply a patch without a sufficiently defined business rule. If the
@@ -87,9 +108,10 @@ example `-F 'business_rule=premium = Number(amount) * 0.1'`. The exact supplied
 rule is retained in the analysis report and passed to fix planning before
 questions are generated. Only sufficiently defined requirements are treated as
 verified; unrelated, incomplete or conflicting rules leave clarification blocking.
-Other unresolved requirements still prevent code modification. A verified rule
-and an evidence-supported plan without blocking questions allow this endpoint to
-apply changes and run tests in the isolated worktree, pending final human review.
+Other unresolved requirements still prevent code modification. Even with a
+verified rule and an evidence-supported plan, this endpoint only proposes a fix:
+it does not apply code changes or run tests. Review and approve the plan, then
+request modification and testing through the Phase 3 endpoints below.
 
 ## Phase 2: repository intelligence
 
@@ -163,8 +185,8 @@ Implementation: `app/services/worktree_service.py`,
 Create a managed worktree:
 
 ```sh
-curl --fail-with-body http://127.0.0.1:8000/api/fixes/worktrees \\
-  -H 'Content-Type: application/json' \\
+curl --fail-with-body http://127.0.0.1:8000/api/fixes/worktrees \
+  -H 'Content-Type: application/json' \
   -d '{
     "bug_id": "insurance-premium",
     "repo_path": "/path/to/project-test/bug-demo",
@@ -181,8 +203,8 @@ configured by `WORKTREE_ROOT` (default:
 Cleanup example:
 
 ```sh
-curl --fail-with-body -X DELETE http://127.0.0.1:8000/api/fixes/worktrees \\
-  -H 'Content-Type: application/json' \\
+curl --fail-with-body -X DELETE http://127.0.0.1:8000/api/fixes/worktrees \
+  -H 'Content-Type: application/json' \
   -d '{
     "repo_path": "/path/to/project-test/bug-demo",
     "worktree_path": "/path/to/managed-worktrees/bug-demo-<id>/insurance-premium"
@@ -207,14 +229,19 @@ jq -n \
   --arg worktree_path "/path/to/managed-worktrees/bug-demo-<id>/insurance-premium" \
   --slurpfile report "$REPORT" \
   '{bug_id: $bug_id, worktree_path: $worktree_path,
-    root_cause_report: ($report[0] | del(.bug_id, .fix_plan, .fix_plan_artifact_path))}' |
+    root_cause_report: ($report[0] | del(.bug_id, .fix_plan, .fix_plan_artifact_path,
+      .code_changes, .test_report, .human_review, .test_cases, .fix_summary))}' |
 curl --fail-with-body http://127.0.0.1:8000/api/fixes/plans \
   -H 'Content-Type: application/json' \
   --data-binary @-
 ```
 
-Save the JSON response at `$REPORT` before running the standalone M2 command.
-The `/api/bugs/analyze` route runs analysis and M1/M2 planning in one request; it does not execute M3 or M4. Use the standalone command only when supplying a report from another source. The
+Save the complete `/api/bugs/analyze` JSON response at `$REPORT` before running
+the standalone M2 command; the filter removes proposal-only fields and preserves
+the analysis report. A `/api/v2/bugs/analyze` response is already an analysis
+report and needs no filtering. The `/api/bugs/analyze` route runs analysis and
+M1/M2 planning in one request; it does not execute M3 or M4. Use the standalone
+command only when supplying a report from another source. The
 planner resolves the original repository and bug association from M1's manager
 record. Missing report fields return FastAPI's structured HTTP 422 validation
 details.
@@ -243,6 +270,11 @@ POST /api/fixes/approvals                 # stage=plan, decision=approved
 POST /api/fixes/code-modifications
 GET  /api/fixes/{bug_id}/code-modifications/latest
 ```
+
+Both plan and final `POST /api/fixes/approvals` calls require
+`Authorization: Bearer <WORKFLOW_APPROVAL_TOKEN>` and a `reviewer` equal to
+`WORKFLOW_REVIEWER_ID`. An unset token or reviewer fails closed. Keep this
+operator token private; a shared token does not identify an individual person.
 
 The modification agent requires a verified business rule and plan approval. The
 LLM proposes exact source-text replacements, not shell commands. Deterministic
@@ -471,7 +503,12 @@ The MCP worktree tools complete the local M1 lifecycle: call `create_worktree`
 with the bug ID and allowlisted repository path, then pass the returned
 `worktree_path` to `create_fix_plan`, `modify_code`, and test tools. Call
 `cleanup_worktree` only after preserving any required artifacts; it refuses to
-force-remove a dirty worktree.
+force-remove a dirty worktree. MCP has no business-rule submission tool: if
+the plan needs clarification, use the REST endpoint
+`POST /api/fixes/plans/{bug_id}/{plan_id}/business-rule` with JSON
+`{"rule":"confirmed rule","reviewer":"human-operator","test_only":false}`.
+Use the returned new plan version/ID for subsequent approval and modification;
+`create_fix_plan` alone cannot resolve a missing rule.
 
 ## M9: resumable workflow orchestration
 
@@ -500,7 +537,11 @@ repository/base branch; they may use a Backlog issue instead of a supplied
 title/description. A stable `workflow_id` is an idempotency key: replaying the
 same start request returns its checkpoint, while different inputs are rejected.
 The workflow pauses for a missing business rule, plan approval and final
-approval. The reviewer identity comes from `WORKFLOW_REVIEWER_ID`; caller-
+approval. If CI is pending after PR creation, it also pauses at `ci_pending`:
+resume with an empty JSON body `{}` (and the same operator bearer token) to
+refresh CI without publishing another PR. Repeat until CI reaches a terminal
+state; this is an operator-triggered check, not automatic polling. The reviewer
+identity comes from `WORKFLOW_REVIEWER_ID`; caller-
 supplied identities are not accepted. Rejected plans and failed tests terminate
 before code publication. Final approval is validated again against the current
 diff and test report before M10 runs.
