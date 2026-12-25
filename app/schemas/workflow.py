@@ -24,12 +24,17 @@ class BugWorkflowStartRequest(StrictModel):
     description: str | None = Field(default=None, max_length=20000)
     backlog_issue_id_or_key: str | None = Field(default=None, max_length=100)
     base_ref: str = Field(default="HEAD", min_length=1, max_length=255)
-    github_repository: str = Field(
+    github_repository: str | None = Field(
+        default=None,
         min_length=3,
         max_length=200,
         pattern=r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
     )
-    github_base_branch: str = Field(min_length=1, max_length=255)
+    github_base_branch: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=255,
+    )
 
     @model_validator(mode="after")
     def require_bug_description(self):
@@ -38,6 +43,10 @@ class BugWorkflowStartRequest(StrictModel):
         ):
             raise ValueError(
                 "title and description are required when no Backlog issue is supplied"
+            )
+        if bool(self.github_repository) != bool(self.github_base_branch):
+            raise ValueError(
+                "github_repository and github_base_branch must be set together"
             )
         return self
 

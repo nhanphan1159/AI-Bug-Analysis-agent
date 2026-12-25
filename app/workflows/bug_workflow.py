@@ -7,7 +7,7 @@ from contextlib import ExitStack
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Annotated, Any, Iterator, Literal, TypedDict
+from typing import Annotated, Any, Iterator, Literal, TypedDict, cast
 
 from langgraph.checkpoint.postgres import PostgresSaver
 from langgraph.checkpoint.sqlite import SqliteSaver
@@ -38,6 +38,10 @@ from app.schemas.phase3 import (
     BusinessRuleInputRequest,
     CodeChangeReport,
     TestReport,
+)
+from app.schemas.collaboration import (
+    CollaborationLog,
+    CollaborationMessage,
 )
 from app.schemas.workflow import (
     BugWorkflowResumeRequest,
@@ -84,8 +88,8 @@ class BugWorkflowState(TypedDict, total=False):
     video_path: str
     base_ref: str
     backlog_issue_id_or_key: str | None
-    github_repository: str
-    github_base_branch: str
+    github_repository: str | None
+    github_base_branch: str | None
     request_hash: str
     source_issue: dict[str, Any]
     root_cause_report: dict[str, Any]
@@ -97,6 +101,9 @@ class BugWorkflowState(TypedDict, total=False):
     final_approval: dict[str, Any]
     pull_request: dict[str, Any]
     ci_status: dict[str, Any]
+    collaboration_messages: Annotated[list[dict[str, Any]], operator.add]
+    repair_attempts: int
+    repair_feedback: str
     status: str
     current_step: str
     paused_for: str | None
@@ -355,6 +362,7 @@ class WorkflowNodes:
                     state["bug_id"],
                     plan.plan_id,
                     state["worktree"]["worktree_path"],
+                    failure_feedback=state.get("repair_feedback", ""),
                 )
         except ArtifactStoreError:
             change = CodeModificationAgent(
@@ -363,6 +371,7 @@ class WorkflowNodes:
                 state["bug_id"],
                 plan.plan_id,
                 state["worktree"]["worktree_path"],
+                failure_feedback=state.get("repair_feedback", ""),
             )
         return {
             "code_change_report": change.model_dump(mode="json"),
@@ -409,17 +418,92 @@ class WorkflowNodes:
                 state["fix_plan"]["plan_id"],
                 state["worktree"]["worktree_path"],
             )
-        status = (
+        attempts = state.get("repair_attempts", 0)
+        retry = (
+            report.overall_status == "failed"
+            and attempts < self.config.workflow_max_repair_attempts
+        )
+        next_status = (
             "awaiting_final_approval"
             if report.overall_status == "passed"
+            else "repairing"
+            if retry
             else "blocked"
         )
-        return {
+        update: dict[str, Any] = {
             "test_report": report.model_dump(mode="json"),
-            "status": status,
+            "status": next_status,
             "current_step": "testing",
             "history": [_event(
-                "testing", report.overall_status
+                "testing",
+                "repair_scheduled" if retry else report.overall_status,
+                {"repair_attempt": attempts + 1} if retry else {},
+            )],
+        }
+        if retry:
+            diagnostics = {
+                "overall_status": report.overall_status,
+                "failed_tests": report.failed_tests[:100],
+                "executions": [
+                    {
+                        "category": item.category,
+                        "status": item.status,
+                        "reason": item.reason,
+                        "output_excerpt": item.output_excerpt[:1500],
+                    }
+                    for item in report.executions
+                    if item.status != "passed"
+                ][:10],
+            }
+            update["repair_attempts"] = attempts + 1
+            update["repair_feedback"] = json.dumps(
+                diagnostics, ensure_ascii=False
+            )[:10000]
+        return update
+
+    def repair_prepare(self, state: BugWorkflowState) -> dict[str, Any]:
+        report = CodeChangeReport.model_validate(
+            state.get("code_change_report") or {}
+        )
+        worktree_data = state.get("worktree") or {}
+        worktree_path = worktree_data.get("worktree_path")
+        if not worktree_path:
+            raise WorkflowConflictError(
+                "Repair retry requires a managed worktree"
+            )
+        worktree = Path(worktree_path).resolve()
+        expected = {item.file_path for item in report.changed_files}
+        actual = self.worktrees.git.get_changed_paths(worktree)
+        status_lines = self.worktrees.git.get_worktree_status(worktree).splitlines()
+        if actual != expected or any(line[:2] != " M" for line in status_lines):
+            raise WorkflowConflictError(
+                "Repair retry stopped because the managed worktree contains "
+                "changes outside the previous generated diff"
+            )
+        for item in report.changed_files:
+            file_path = (worktree / item.file_path).resolve()
+            if not file_path.is_relative_to(worktree):
+                raise WorkflowConflictError(
+                    "Repair retry stopped because a changed path escapes the worktree"
+                )
+            if hashlib.sha256(file_path.read_bytes()).hexdigest() != item.after_sha256:
+                raise WorkflowConflictError(
+                    "Repair retry stopped because a generated file changed after testing"
+                )
+        self.worktrees.git.restore_paths(worktree, sorted(expected))
+        if self.worktrees.git.get_worktree_status(worktree):
+            raise WorkflowConflictError(
+                "Repair retry could not restore the generated diff to a clean worktree"
+            )
+        return {
+            "current_step": "repair_prepare",
+            "history": [_event(
+                "repair_prepare",
+                "completed",
+                {
+                    "attempt": state.get("repair_attempts", 0),
+                    "restored_files": sorted(expected),
+                },
             )],
         }
 
@@ -511,6 +595,12 @@ class WorkflowNodes:
             raise exc
 
     def pull_request(self, state: BugWorkflowState) -> dict[str, Any]:
+        repository = state.get("github_repository")
+        base_branch = state.get("github_base_branch")
+        if not repository or not base_branch:
+            raise WorkflowConfigurationError(
+                "GitHub repository and base branch are required for publication"
+            )
         from app.schemas.github import CreatePullRequestRequest
 
         report = PullRequestService(
@@ -525,8 +615,8 @@ class WorkflowNodes:
                 bug_id=state["bug_id"],
                 plan_id=state["fix_plan"]["plan_id"],
                 worktree_path=state["worktree"]["worktree_path"],
-                repository=state["github_repository"],
-                base_branch=state["github_base_branch"],
+                repository=repository,
+                base_branch=base_branch,
                 backlog_issue_id_or_key=state.get(
                     "backlog_issue_id_or_key"
                 ),
@@ -541,6 +631,25 @@ class WorkflowNodes:
                 "pull_request",
                 "created",
                 {"pull_request_number": report.number},
+            )],
+        }
+
+    def local_complete(self, state: BugWorkflowState) -> dict[str, Any]:
+        return {
+            "status": "completed_local",
+            "paused_for": None,
+            "current_step": "local_complete",
+            "history": [_event(
+                "local_complete",
+                "completed",
+                {
+                    "worktree_path": state.get("worktree", {}).get(
+                        "worktree_path"
+                    ),
+                    "test_run_id": state.get("test_report", {}).get(
+                        "test_run_id"
+                    ),
+                },
             )],
         }
 
@@ -606,8 +715,10 @@ def build_bug_workflow_graph(nodes: WorkflowNodes, checkpointer: Any):
     builder.add_node("plan_approval", nodes.plan_approval)
     builder.add_node("code_modification", nodes.code_modification)
     builder.add_node("testing", nodes.testing)
+    builder.add_node("repair_prepare", nodes.repair_prepare)
     builder.add_node("final_review_pending", nodes.final_review_pending)
     builder.add_node("final_approval", nodes.final_approval)
+    builder.add_node("local_complete", nodes.local_complete)
     builder.add_node(
         "pull_request",
         nodes.pull_request,
@@ -684,22 +795,36 @@ def build_bug_workflow_graph(nodes: WorkflowNodes, checkpointer: Any):
     builder.add_conditional_edges(
         "testing",
         lambda state: (
-            "final_review_pending"
+            "repair_prepare"
+            if state.get("status") == "repairing"
+            else "final_review_pending"
             if state.get("status") == "awaiting_final_approval"
             else "end"
         ),
-        {"final_review_pending": "final_review_pending", "end": END},
+        {
+            "repair_prepare": "repair_prepare",
+            "final_review_pending": "final_review_pending",
+            "end": END,
+        },
     )
+    builder.add_edge("repair_prepare", "code_modification")
     builder.add_edge("final_review_pending", "final_approval")
     builder.add_conditional_edges(
         "final_approval",
         lambda state: (
-            "pull_request"
-            if state.get("status") == "final_approved"
-            else "end"
+            "end"
+            if state.get("status") != "final_approved"
+            else "pull_request"
+            if state.get("github_repository")
+            else "local_complete"
         ),
-        {"pull_request": "pull_request", "end": END},
+        {
+            "pull_request": "pull_request",
+            "local_complete": "local_complete",
+            "end": END,
+        },
     )
+    builder.add_edge("local_complete", END)
     builder.add_edge("pull_request", "ci_monitor")
     builder.add_conditional_edges(
         "ci_monitor",
@@ -805,6 +930,8 @@ class BugWorkflowService:
                 "final_approval",
                 "pull_request",
                 "ci_status",
+                "collaboration_messages",
+                "repair_attempts",
             )
             if key in values
         }
@@ -848,14 +975,16 @@ class BugWorkflowService:
     ) -> BugWorkflowSnapshot:
         config = self._config(request.workflow_id)
         request_hash = self._request_hash(request)
-        initial: BugWorkflowState = {
+        initial = cast(BugWorkflowState, {
             **request.model_dump(mode="json"),
             "request_hash": request_hash,
             "status": "running",
             "current_step": "queued",
             "paused_for": None,
             "history": [],
-        }
+            "repair_attempts": 0,
+            "repair_feedback": "",
+        })
         with self._checkpointer() as saver:
             graph = build_bug_workflow_graph(
                 WorkflowNodes(self.config), saver
@@ -930,6 +1059,81 @@ class BugWorkflowService:
             raise WorkflowResumeError(
                 "Workflow is not waiting for a human response"
             )
+
+    def collaboration_log(self, workflow_id: str) -> CollaborationLog:
+        snapshot = self.get(workflow_id)
+        messages = [
+            CollaborationMessage.model_validate(item)
+            for item in snapshot.outputs.get("collaboration_messages", [])
+        ]
+        manual_repair_attempts = sum(
+            item.message_type == "repair-attempt" for item in messages
+        )
+        automatic_repair_attempts = int(
+            snapshot.outputs.get("repair_attempts", 0)
+        )
+        return CollaborationLog(
+            workflow_id=workflow_id,
+            max_rounds=self.config.workflow_max_debate_rounds,
+            max_repair_attempts=self.config.workflow_max_repair_attempts,
+            current_round=max((item.round_number for item in messages), default=0),
+            retry_count=max(
+                manual_repair_attempts, automatic_repair_attempts
+            ),
+            messages=messages,
+        )
+
+    def record_collaboration_message(
+        self,
+        workflow_id: str,
+        message: CollaborationMessage,
+    ) -> CollaborationLog:
+        if message.round_number > self.config.workflow_max_debate_rounds:
+            raise WorkflowResumeError(
+                "Collaboration message exceeds the configured debate-round limit"
+            )
+        with self._checkpointer() as saver:
+            graph = build_bug_workflow_graph(
+                WorkflowNodes(self.config), saver
+            )
+            config = self._config(workflow_id)
+            current = graph.get_state(config)
+            if not current.values:
+                raise WorkflowNotFoundError("Workflow checkpoint was not found")
+            messages = current.values.get("collaboration_messages", [])
+            message_ids = {item.get("message_id") for item in messages}
+            if message.message_id in message_ids:
+                raise WorkflowConflictError(
+                    "Collaboration message ID already exists"
+                )
+            if message.response_to and message.response_to not in message_ids:
+                raise WorkflowResumeError(
+                    "Collaboration response_to must reference a stored message"
+                )
+            manual_repair_attempts = sum(
+                item.get("message_type") == "repair-attempt"
+                for item in messages
+            )
+            repair_attempts = max(
+                manual_repair_attempts,
+                int(current.values.get("repair_attempts", 0)),
+            )
+            if (
+                message.message_type == "repair-attempt"
+                and repair_attempts >= self.config.workflow_max_repair_attempts
+            ):
+                raise WorkflowResumeError(
+                    "Collaboration repair-attempt limit has been reached"
+                )
+            graph.update_state(
+                config,
+                {
+                    "collaboration_messages": [
+                        message.model_dump(mode="json")
+                    ]
+                },
+            )
+        return self.collaboration_log(workflow_id)
 
     def get(self, workflow_id: str) -> BugWorkflowSnapshot:
         values: dict[str, Any] | None = None

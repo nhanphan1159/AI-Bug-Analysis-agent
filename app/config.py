@@ -57,6 +57,8 @@ class Settings(BaseSettings):
     workflow_sqlite_path: Path = Path("workspace/workflows.sqlite")
     workflow_reviewer_id: str = ""
     workflow_approval_token: SecretStr = SecretStr("")
+    workflow_max_debate_rounds: int = Field(default=4, ge=1, le=8)
+    workflow_max_repair_attempts: int = Field(default=3, ge=0, le=5)
     sentry_dsn: SecretStr = SecretStr("")
 
     workspace_dir: Path = Path("workspace")

@@ -27,6 +27,7 @@ class FakeWorkflowNodes:
     test_status = "passed"
     planned_status = None
     fail_first_analysis = False
+    repair_first_test = False
 
     def __init__(self, _config):
         pass
@@ -152,15 +153,29 @@ class FakeWorkflowNodes:
 
     def testing(self, _state):
         self.record("testing")
+        attempt = self.calls["testing"]
+        if self.repair_first_test and attempt == 1:
+            return self.update(
+                "testing",
+                status="repairing",
+                repair_attempts=1,
+                repair_feedback='{"failed_tests":["unit:test"]}',
+                test_report={"overall_status": "failed"},
+            )
+        status = "passed" if self.repair_first_test else self.test_status
         return self.update(
             "testing",
             status=(
                 "awaiting_final_approval"
-                if self.test_status == "passed"
+                if status == "passed"
                 else "blocked"
             ),
-            test_report={"overall_status": self.test_status},
+            test_report={"overall_status": status},
         )
+
+    def repair_prepare(self, _state):
+        self.record("repair_prepare")
+        return self.update("repair_prepare")
 
     def final_review_pending(self, _state):
         return self.update(
@@ -184,6 +199,10 @@ class FakeWorkflowNodes:
             final_approval={"decision": request["decision"]},
         )
 
+    def local_complete(self, _state):
+        self.record("local_complete")
+        return self.update("local_complete", status="completed_local")
+
     def pull_request(self, _state):
         self.record("pull_request")
         return self.update(
@@ -203,6 +222,7 @@ class FakeWorkflowNodes:
 
 def _config(tmp_path):
     FakeWorkflowNodes.calls = {}
+    FakeWorkflowNodes.repair_first_test = False
     return Settings(
         _env_file=None,
         app_env="test",
@@ -269,6 +289,70 @@ def test_workflow_resumes_from_sqlite_after_business_rule_and_approvals(
     assert [event.step for event in recovered.history].count("pull_request") == 1
     assert FakeWorkflowNodes.calls["pull_request"] == 1
     assert FakeWorkflowNodes.calls["ci_monitor"] == 1
+
+
+def test_local_only_workflow_completes_without_github_publication(
+    tmp_path, monkeypatch
+):
+    FakeWorkflowNodes.fail_first_analysis = False
+    FakeWorkflowNodes.needs_input = False
+    FakeWorkflowNodes.test_status = "passed"
+    monkeypatch.setattr(
+        "app.workflows.bug_workflow.WorkflowNodes", FakeWorkflowNodes
+    )
+    config = _config(tmp_path)
+    workflow_id = "55555555-5555-4555-8555-555555555555"
+    request = BugWorkflowStartRequest(
+        workflow_id=workflow_id,
+        bug_id="workflow-local-only",
+        repo_path="/repo",
+        video_path="/recording.mp4",
+        title="Local-only workflow test",
+        description="No remote publication should occur.",
+    )
+
+    paused = BugWorkflowService(config).start(request)
+    after_plan = BugWorkflowService(config).resume(
+        workflow_id,
+        BugWorkflowResumeRequest(decision="approved"),
+    )
+    completed = BugWorkflowService(config).resume(
+        workflow_id,
+        BugWorkflowResumeRequest(decision="approved"),
+    )
+
+    assert paused.paused_for == "plan_approval"
+    assert after_plan.paused_for == "final_approval"
+    assert completed.status == "completed_local"
+    assert completed.current_step == "local_complete"
+    assert FakeWorkflowNodes.calls.get("pull_request", 0) == 0
+    assert FakeWorkflowNodes.calls.get("ci_monitor", 0) == 0
+
+
+def test_failed_tests_trigger_bounded_repair_and_retest(tmp_path, monkeypatch):
+    FakeWorkflowNodes.fail_first_analysis = False
+    FakeWorkflowNodes.needs_input = False
+    FakeWorkflowNodes.test_status = "failed"
+    monkeypatch.setattr(
+        "app.workflows.bug_workflow.WorkflowNodes", FakeWorkflowNodes
+    )
+    config = _config(tmp_path)
+    FakeWorkflowNodes.repair_first_test = True
+    config.workflow_max_repair_attempts = 1
+    workflow = BugWorkflowService(config)
+    paused = workflow.start(_start_request(backlog=False))
+    assert paused.paused_for == "plan_approval"
+
+    recovered = workflow.resume(
+        WORKFLOW_ID,
+        BugWorkflowResumeRequest(decision="approved"),
+    )
+
+    assert recovered.paused_for == "final_approval"
+    assert recovered.outputs["repair_attempts"] == 1
+    assert FakeWorkflowNodes.calls["code_modification"] == 2
+    assert FakeWorkflowNodes.calls["repair_prepare"] == 1
+    assert FakeWorkflowNodes.calls["testing"] == 2
 
 
 def test_rejected_plan_and_failed_tests_cannot_reach_publication(

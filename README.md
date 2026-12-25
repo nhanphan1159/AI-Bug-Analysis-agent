@@ -528,23 +528,36 @@ export WORKFLOW_APPROVAL_TOKEN='replace-with-a-random-secret'
 POST /api/workflows
 GET  /api/workflows/{workflow_id}
 POST /api/workflows/{workflow_id}/resume
+GET  /api/workflows/{workflow_id}/collaboration
+POST /api/workflows/{workflow_id}/collaboration/messages
 ```
 
+The collaboration log is stored in the same LangGraph checkpoint as the workflow;
+no second database is introduced. Messages validate the agent role, message type,
+round, evidence references, optional proposal ID, and `response_to` message ID.
+The configured `WORKFLOW_MAX_DEBATE_ROUNDS` (default 4, range 1–8) rejects
+messages from rounds beyond the limit. Copilot's orchestrator must relay each
+objection and response itself because subagents do not share execution contexts.
+For example, a round-2 response can reference the UUID of a persisted round-1
+objection in `response_to`. Read the collaboration endpoint to recover debate
+history after a restart.
+
 Resume and PR-create requests require
-`Authorization: Bearer <WORKFLOW_APPROVAL_TOKEN>`. Start requests include the
+`Authorization: Bearer <WORKFLOW_APPROVAL_TOKEN>` in production and from
+non-loopback hosts. In local non-production development, loopback callers may
+omit the bearer token. Start requests include the
 bug/repository/video inputs and allowlisted GitHub
 repository/base branch; they may use a Backlog issue instead of a supplied
 title/description. A stable `workflow_id` is an idempotency key: replaying the
 same start request returns its checkpoint, while different inputs are rejected.
 The workflow pauses for a missing business rule, plan approval and final
 approval. If CI is pending after PR creation, it also pauses at `ci_pending`:
-resume with an empty JSON body `{}` (and the same operator bearer token) to
-refresh CI without publishing another PR. Repeat until CI reaches a terminal
-state; this is an operator-triggered check, not automatic polling. The reviewer
-identity comes from `WORKFLOW_REVIEWER_ID`; caller-
-supplied identities are not accepted. Rejected plans and failed tests terminate
-before code publication. Final approval is validated again against the current
-diff and test report before M10 runs.
+resume with an empty JSON body `{}` to refresh CI without publishing another
+PR. Repeat until CI reaches a terminal state; this is an operator-triggered
+check, not automatic polling. The reviewer identity comes from
+`WORKFLOW_REVIEWER_ID`; caller-supplied identities are not accepted. Rejected
+plans and failed tests terminate before code publication. Final approval is
+validated again against the current diff and test report before M10 runs.
 
 The workflow history and state are checkpointed outside the worker process and
 can be resumed after a restart. SQLite is intended only for local development

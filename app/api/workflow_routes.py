@@ -1,5 +1,5 @@
 import logging
-from typing import Annotated
+from typing import Annotated, NoReturn
 
 from fastapi import APIRouter, Depends, HTTPException, Path as APIPath
 from pydantic import ValidationError
@@ -14,6 +14,7 @@ from app.agents.testing_agent import TestRunnerError
 from app.errors import InputError, MediaToolError, ProviderError
 from app.integrations.backlog import BacklogError
 from app.integrations.github import GitHubError
+from app.schemas.collaboration import CollaborationLog, CollaborationMessage
 from app.schemas.workflow import (
     BugWorkflowResumeRequest,
     BugWorkflowSnapshot,
@@ -66,7 +67,7 @@ def _queued_snapshot(
     )
 
 
-def _raise_http_error(exc: Exception) -> None:
+def _raise_http_error(exc: Exception) -> NoReturn:
     if isinstance(exc, WorkflowNotFoundError):
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     if isinstance(
@@ -245,6 +246,66 @@ async def get_workflow(
                     if snapshot:
                         return snapshot
             raise
+    except (
+        WorkflowError,
+        ArtifactStoreError,
+        ValidationError,
+        WorkflowJobQueueError,
+        psycopg.Error,
+    ) as exc:
+        _raise_http_error(exc)
+
+
+@router.get(
+    "/{workflow_id}/collaboration",
+    response_model=CollaborationLog,
+)
+async def get_collaboration_log(
+    service: Annotated[
+        BugWorkflowService, Depends(get_bug_workflow_service)
+    ],
+    workflow_id: Annotated[
+        str,
+        APIPath(min_length=36, max_length=36, pattern=r"^[a-f0-9-]{36}$"),
+    ],
+) -> CollaborationLog:
+    try:
+        return await run_in_threadpool(
+            service.collaboration_log, workflow_id
+        )
+    except (
+        WorkflowError,
+        ArtifactStoreError,
+        ValidationError,
+        WorkflowJobQueueError,
+        psycopg.Error,
+    ) as exc:
+        _raise_http_error(exc)
+
+
+@router.post(
+    "/{workflow_id}/collaboration/messages",
+    response_model=CollaborationLog,
+)
+async def record_collaboration_message(
+    message: CollaborationMessage,
+    service: Annotated[
+        BugWorkflowService, Depends(get_bug_workflow_service)
+    ],
+    workflow_id: Annotated[
+        str,
+        APIPath(min_length=36, max_length=36, pattern=r"^[a-f0-9-]{36}$"),
+    ],
+    _operator: Annotated[
+        None, Depends(require_workflow_operator)
+    ],
+) -> CollaborationLog:
+    try:
+        return await run_in_threadpool(
+            service.record_collaboration_message,
+            workflow_id,
+            message,
+        )
     except (
         WorkflowError,
         ArtifactStoreError,

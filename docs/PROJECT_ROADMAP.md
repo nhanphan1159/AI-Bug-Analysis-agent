@@ -653,5 +653,9 @@ A product phase is **Done** only when all of the following are true:
 
 - [README — setup and API quick start](../README.md)
 - [Phase 3 implementation details](PHASE_3_IMPLEMENTATION.md)
-- [Phase 3 audit report](PHASE_3_M2_M5_AUDIT_REPORT.md)
+- [Phase 3 — M1 Git Worktree Manager](PHASE_3_M1_WORKTREE_MANAGER.md)
+- [Phase 3 — M2 Evidence-based Fix Planning](PHASE_3_M2_FIX_PLANNING.md)
+- [Phase 3 — M3 Code Modification](PHASE_3_M3_CODE_MODIFICATION.md)
+- [Phase 3 — M4 Testing and Regression](PHASE_3_M4_TESTING.md)
+- [Phase 3 — M5 Human Approval](PHASE_3_M5_HUMAN_APPROVAL.md)
 - [Phase 3 testing guide](PHASE_3_TESTING.md)
