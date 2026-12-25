@@ -63,6 +63,7 @@ class CodeModificationAgent:
         plan_id: str,
         worktree_path: Path | str,
         require_plan_approval: bool = True,
+        failure_feedback: str = "",
     ) -> CodeChangeReport:
         auth, plan, metadata = authorize_m3_execution(
             bug_id=bug_id,
@@ -102,6 +103,7 @@ class CodeModificationAgent:
                 plan.model_dump(mode="json"),
                 plan.business_rule_validation.rule or "",
                 source_text,
+                failure_feedback,
             ),
             CodePatchProposal,
             [],
